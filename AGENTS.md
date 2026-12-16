@@ -26,3 +26,17 @@ artifacts, clutter). It deletes user files, so safety comes first.
 - Any code path that deletes files must default to dry-run and move to Trash
   rather than hard-delete, unless the user passes an explicit flag.
 - Tests that touch the filesystem must use a temp dir, never real user paths.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues on `reidg44/disk-cleanup`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
