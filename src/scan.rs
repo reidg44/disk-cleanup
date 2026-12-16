@@ -88,6 +88,29 @@ fn is_build_artifact(dir: &Path) -> bool {
         .any(|marker| parent.join(marker).is_file())
 }
 
+/// Scans every root in `scan_roots` and merges the results, largest first.
+///
+/// A root that sits inside another root is skipped, so no candidate is listed
+/// twice. Roots should be canonical paths.
+#[must_use]
+pub fn scan_all(scan_roots: &[PathBuf], excludes: &Excludes) -> ScanReport {
+    let mut report = ScanReport::default();
+    for (i, root) in scan_roots.iter().enumerate() {
+        let inside_another = scan_roots
+            .iter()
+            .enumerate()
+            .any(|(j, other)| root.starts_with(other) && (root != other || j < i));
+        if inside_another {
+            continue;
+        }
+        let found = scan(root, excludes);
+        report.candidates.extend(found.candidates);
+        report.unreadable += found.unreadable;
+    }
+    sort_largest_first(&mut report.candidates);
+    report
+}
+
 /// Walks `scan_root` and returns every build artifact under it, largest first.
 ///
 /// Never follows symlinks, never enters an exclude (a scan root inside one finds
@@ -130,10 +153,15 @@ pub fn scan(scan_root: &Path, excludes: &Excludes) -> ScanReport {
             }
         }
     }
-    report.candidates.sort_by(|a, b| {
+    sort_largest_first(&mut report.candidates);
+    report
+}
+
+/// Sorts by reclaimable size, largest first, then by path.
+fn sort_largest_first(candidates: &mut [Candidate]) {
+    candidates.sort_by(|a, b| {
         b.reclaimable_size
             .cmp(&a.reclaimable_size)
             .then_with(|| a.path.cmp(&b.path))
     });
-    report
 }

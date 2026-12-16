@@ -17,6 +17,20 @@ disk-cleanup scan --json           # the same candidates as JSON
 `scan` changes nothing on disk. It never enters `~/Library`, the Trash, or
 cloud-sync folders, and never follows symlinks.
 
+### Config file
+
+Settings live in `~/.config/disk-cleanup/config.toml` on macOS and Linux
+(`$XDG_CONFIG_HOME/disk-cleanup/config.toml` when that is set). Every key is
+optional:
+
+```toml
+roots = ["~/code", "~/work"]   # scan roots, instead of your home folder
+excludes = ["~/code/vendor"]   # added on top of the built-in excludes
+```
+
+`--root` overrides `roots` for one run. `--config <path>` reads another file.
+An invalid file stops the run with a message naming the file and the bad key.
+
 ## Setup (fresh machine, macOS)
 
 1. Install tools:
