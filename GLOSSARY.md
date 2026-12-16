@@ -1,0 +1,102 @@
+# disk-cleanup
+
+Finds clutter on a macOS or Linux machine and moves what the user picks to the
+Trash, so they can reclaim disk space without losing anything they can't get
+back.
+
+## Clutter
+
+**Clutter**:
+Files or folders that take disk space and that the user is likely willing to
+give up. Every piece of clutter belongs to exactly one clutter kind.
+_Avoid_: junk, garbage, waste
+
+**Clutter kind**:
+One of the four categories of clutter: build artifact, tool cache, app cache,
+or large file.
+_Avoid_: type, category, class
+
+**Build artifact**:
+Output a build tool wrote inside a project folder (for example `target/`,
+`node_modules/`, `.venv/`) that the project can regenerate.
+_Avoid_: build output, build dir
+
+**Tool cache**:
+A download or build cache kept by a developer tool or package manager (Cargo,
+Homebrew, uv, bun, npm), shared across projects.
+_Avoid_: package cache, dev cache
+
+**App cache**:
+Cache data kept by a desktop application in the system's per-user cache
+location.
+_Avoid_: system cache, library cache
+
+**Large file**:
+A user file flagged because it is very big, or because it is a sizeable
+download left unopened for a long time. It can't be regenerated.
+_Avoid_: big file, old file, stale file
+
+**Marker**:
+The project file that must sit next to a folder for that folder to count as a
+build artifact (for example `Cargo.toml` beside `target/`).
+_Avoid_: signature, indicator
+
+**Owner**:
+The tool or app that writes a tool cache or app cache. While the owner is
+running, its cache is **in use** and can't be picked.
+_Avoid_: parent app, source
+
+**Rebuildable**:
+Clutter that tools can recreate on demand: build artifacts, tool caches, and app
+caches.
+_Avoid_: safe, disposable
+
+**Irreplaceable**:
+Clutter that nothing can recreate once gone: large files.
+_Avoid_: unsafe, personal
+
+**Dormant project**:
+A project folder whose own files haven't changed for a set number of days
+(30 by default). Only its build artifacts are pre-ticked in the picker.
+_Avoid_: stale project, inactive project, old project
+
+**Reclaimable size**:
+The disk space a candidate actually occupies, counting hardlinked files once.
+The space the user gets back after trashing it and emptying the Trash.
+_Avoid_: size, apparent size, file size
+
+## Workflow
+
+**Scan**:
+A read-only pass that finds clutter and measures its size. Changes nothing.
+_Avoid_: search, analyze, audit
+
+**Candidate**:
+One piece of clutter the scan found, such as one `target/` folder or the
+Homebrew cache. It stays a candidate until the user picks it and it is trashed.
+_Avoid_: item, finding, entry, result
+
+**Exclude**:
+A folder the scan never enters, such as the Trash or a cloud-sync folder. Some
+are built in; the user can add more.
+_Avoid_: ignore, skip list, blocklist
+
+**Scan root**:
+A folder the scan searches for build artifacts and large files. Defaults to the
+user's home folder.
+_Avoid_: search path, base dir
+
+**Picker**:
+The interactive checklist where the user chooses which clutter to trash.
+Irreplaceable clutter is never pre-ticked.
+_Avoid_: selector, menu
+
+**Trash**:
+Moving clutter to the operating system's Trash, where the user can still restore
+it. The only way the tool removes anything. Space comes back only when the user
+empties the Trash.
+_Avoid_: delete, remove, clean
+
+**History**:
+The running record of every candidate the tool has trashed, and when.
+_Avoid_: log, audit trail, journal

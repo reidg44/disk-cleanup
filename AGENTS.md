@@ -23,8 +23,13 @@ artifacts, clutter). It deletes user files, so safety comes first.
 
 ## Gotchas
 
-- Any code path that deletes files must default to dry-run and move to Trash
-  rather than hard-delete, unless the user passes an explicit flag.
+- The tool only ever moves files to the Trash. Never hard-delete, under any
+  flag (ADR 0002).
+- Nothing is trashed without explicit consent: confirming a selection in the
+  picker, or `--trash` on a non-interactive run. Everything else is a dry run
+  (ADR 0001).
+- Use the terms in `GLOSSARY.md` (candidate, clutter kind, reclaimable size…)
+  in code, tests, and tickets.
 - Tests that touch the filesystem must use a temp dir, never real user paths.
 
 ## Agent skills
