@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use disk_cleanup::{
-    Excludes, History, TrashError, Trasher, plan, render_outcome, scan, trash_candidates,
+    Excludes, History, Picker, TrashError, Trasher, plan, render_outcome, run_picker, scan,
+    trash_candidates,
 };
 use tempfile::TempDir;
 
@@ -83,7 +84,8 @@ fn only_build_artifacts_of_dormant_projects_are_picked() {
     );
     let picked: Vec<&Path> = plan.to_trash.iter().map(|c| c.path.as_path()).collect();
     assert_eq!(picked, vec![home.join("old/target")]);
-    assert_eq!(plan.left_out, 1);
+    let left: Vec<&Path> = plan.left_out.iter().map(|c| c.path.as_path()).collect();
+    assert_eq!(left, vec![home.join("new/node_modules")]);
 }
 
 #[test]
@@ -175,6 +177,51 @@ fn summary_ends_with_empty_the_trash() {
         last.ends_with(&format!("Empty the Trash to free {size}.")),
         "{text}"
     );
+}
+
+#[test]
+fn picker_yes_trashes_the_ticked_candidates_like_trash_does() {
+    let (_dir, home) = sample_home();
+    let plan = plan(
+        scan(&home, &excludes(&home)),
+        &excludes(&home),
+        thirty_days_ago(),
+    );
+    // Row 1 is the active project's node_modules (7 kB, unticked), row 2 the
+    // dormant project's target (5 kB, ticked). Tick row 1 too, then confirm.
+    let mut screen = Vec::new();
+    let picked = run_picker(Picker::new(plan), &mut "1\n\ny\n".as_bytes(), &mut screen)
+        .unwrap()
+        .expect("yes confirms");
+    let trash = FakeTrash::new(home.join("fake-trash"));
+    let history = History::new(home.join("state/history.jsonl"));
+
+    let text = render_outcome(&trash_candidates(picked, &trash, &history));
+
+    assert!(!home.join("old/target").exists());
+    assert!(!home.join("new/node_modules").exists());
+    assert_eq!(
+        fs::read_to_string(history.file()).unwrap().lines().count(),
+        2
+    );
+    assert!(text.contains("Trashed 2 candidates"), "{text}");
+    assert!(text.contains("Empty the Trash to free"), "{text}");
+}
+
+#[test]
+fn picker_no_trashes_nothing() {
+    let (_dir, home) = sample_home();
+    let plan = plan(
+        scan(&home, &excludes(&home)),
+        &excludes(&home),
+        thirty_days_ago(),
+    );
+    let mut screen = Vec::new();
+    let picked = run_picker(Picker::new(plan), &mut "\nn\n".as_bytes(), &mut screen).unwrap();
+    assert_eq!(picked, None);
+    let screen = String::from_utf8(screen).unwrap();
+    assert!(screen.contains("Trash 1 candidate, "), "{screen}");
+    assert!(home.join("old/target/a").exists());
 }
 
 #[test]

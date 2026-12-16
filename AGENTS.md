@@ -26,7 +26,8 @@ artifacts, clutter). It deletes user files, so safety comes first.
 - `src/scan.rs` walks the scan roots; `src/exclude.rs` holds excludes;
   `src/config.rs` reads `config.toml` (add new keys to `KNOWN_KEYS`);
   `src/plan.rs` picks what `clean --trash` trashes (`src/dormant.rs` decides
-  dormant projects); `src/trash.rs` is the only code that moves anything
+  dormant projects); `src/picker.rs` is the picker's state and line-based
+  prompt (no terminal needed, so it is unit-tested); `src/trash.rs` is the only code that moves anything
   (ADR 0003); `src/history.rs` writes `history.jsonl`;
   `src/reclaimable.rs` measures reclaimable size; `src/report.rs` renders
   human/JSON output; `src/main.rs` is the clap CLI.

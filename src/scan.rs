@@ -9,7 +9,7 @@ use crate::exclude::Excludes;
 use crate::reclaimable;
 
 /// One of the categories of clutter. This slice finds build artifacts only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClutterKind {
     /// Output a build tool wrote inside a project folder.
@@ -22,6 +22,14 @@ impl ClutterKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::BuildArtifact => "build artifact",
+        }
+    }
+
+    /// The heading of this clutter kind's group in the picker.
+    #[must_use]
+    pub fn group_title(self) -> &'static str {
+        match self {
+            Self::BuildArtifact => "Build artifacts",
         }
     }
 }

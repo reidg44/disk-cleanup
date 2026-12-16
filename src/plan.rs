@@ -14,9 +14,9 @@ use crate::trash::{TrashError, Trasher};
 pub struct TrashPlan {
     /// Pre-tickable candidates, largest first: what `--trash` trashes.
     pub to_trash: Vec<Candidate>,
-    /// How many build artifacts were left out because their project isn't
-    /// dormant.
-    pub left_out: usize,
+    /// Candidates left out because they aren't pre-tickable (build artifacts
+    /// of active projects), largest first. The picker shows them unticked.
+    pub left_out: Vec<Candidate>,
 }
 
 impl TrashPlan {
@@ -44,7 +44,7 @@ pub fn plan(report: ScanReport, excludes: &Excludes, cutoff: SystemTime) -> Tras
         if pre_tickable {
             plan.to_trash.push(candidate);
         } else {
-            plan.left_out += 1;
+            plan.left_out.push(candidate);
         }
     }
     plan

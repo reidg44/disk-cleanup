@@ -1,14 +1,15 @@
 //! disk-cleanup: find and reclaim disk space.
 
+use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
 use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
-    Config, Excludes, History, IfMissing, ScanReport, SystemTrash, default_config_path,
-    default_history_path, plan, render_dry_run, render_human, render_json, render_outcome,
-    scan_all, trash_candidates, unreadable_note,
+    Candidate, Config, Excludes, History, IfMissing, Picker, ScanReport, SystemTrash,
+    default_config_path, default_history_path, plan, render_dry_run, render_human, render_json,
+    render_outcome, run_picker, scan_all, trash_candidates, unreadable_note,
 };
 
 /// Find and reclaim disk space from caches, build artifacts, and other clutter.
@@ -32,17 +33,19 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Move the build artifacts of dormant projects to the Trash. Without
-    /// --trash, only lists them and changes nothing.
+    /// Pick clutter to move to the Trash. In a terminal this opens the
+    /// picker; otherwise it lists the build artifacts of dormant projects and
+    /// changes nothing, unless --trash is passed.
     Clean {
         #[command(flatten)]
         roots: RootArgs,
-        /// Move the listed candidates to the Trash. Nothing is ever deleted
-        /// permanently: empty the Trash to free the space.
+        /// Skip the picker and move the build artifacts of dormant projects to
+        /// the Trash. Nothing is ever deleted permanently: empty the Trash to
+        /// free the space.
         #[arg(long)]
         trash: bool,
-        /// Don't open the picker; list (or with --trash, trash) the build
-        /// artifacts of dormant projects.
+        /// Don't open the picker; only list the build artifacts of dormant
+        /// projects (with --trash, trash them).
         #[arg(long)]
         no_picker: bool,
     },
@@ -108,14 +111,38 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Clean {
             roots,
             trash,
-            no_picker: _,
-        } => run_clean(&setup, roots, trash),
+            no_picker,
+        } => {
+            // ADR 0001: the picker's confirm is consent; without a terminal
+            // there is no picker, so only --trash trashes.
+            let mode = if trash {
+                Mode::Trash
+            } else if !no_picker
+                && std::io::stdin().is_terminal()
+                && std::io::stdout().is_terminal()
+            {
+                Mode::Picker
+            } else {
+                Mode::DryRun
+            };
+            run_clean(&setup, roots, mode)
+        }
     }
 }
 
-/// `clean`: a dry run, or with `trash` set, moves the pre-tickable candidates
-/// to the Trash and records them in the history.
-fn run_clean(setup: &Setup, roots: RootArgs, trash: bool) -> Result<ExitCode, String> {
+/// How a `clean` run decides what to trash.
+#[derive(Clone, Copy)]
+enum Mode {
+    /// The user picks in the picker and confirms (ADR 0001).
+    Picker,
+    /// `--trash`: trash the pre-tickable candidates without asking.
+    Trash,
+    /// List the pre-tickable candidates; change nothing.
+    DryRun,
+}
+
+/// `clean` in the given mode.
+fn run_clean(setup: &Setup, roots: RootArgs, mode: Mode) -> Result<ExitCode, String> {
     let report = scan(setup, roots)?;
     let unreadable = report.unreadable;
     let days = setup.config.dormant_days;
@@ -123,26 +150,55 @@ fn run_clean(setup: &Setup, roots: RootArgs, trash: bool) -> Result<ExitCode, St
         .checked_sub(Duration::from_hours(days.saturating_mul(24)))
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let plan = plan(report, &setup.excludes, cutoff);
-    let exit = if trash {
-        let data_home = std::env::var_os("XDG_DATA_HOME");
-        let trasher = SystemTrash::new(&setup.home, data_home.as_deref());
-        let state_home = std::env::var_os("XDG_STATE_HOME");
-        let history = History::new(default_history_path(&setup.home, state_home.as_deref()));
-        let outcome = trash_candidates(plan.to_trash, &trasher, &history);
-        print!("{}", render_outcome(&outcome));
-        if outcome.had_errors() {
-            ExitCode::FAILURE
-        } else {
+    let exit = match mode {
+        Mode::Picker => pick_and_trash(setup, Picker::new(plan))?,
+        Mode::Trash => trash_and_report(setup, plan.to_trash),
+        Mode::DryRun => {
+            print!("{}", render_dry_run(&plan, days));
             ExitCode::SUCCESS
         }
-    } else {
-        print!("{}", render_dry_run(&plan, days));
-        ExitCode::SUCCESS
     };
     if let Some(note) = unreadable_note(unreadable) {
         eprintln!("{note}");
     }
     Ok(exit)
+}
+
+/// Opens the picker and trashes what the user confirms. Anything but a yes
+/// trashes nothing.
+fn pick_and_trash(setup: &Setup, picker: Picker) -> Result<ExitCode, String> {
+    if picker.is_empty() {
+        println!("No candidates found. Nothing was changed.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let chosen = run_picker(
+        picker,
+        &mut std::io::stdin().lock(),
+        &mut std::io::stdout().lock(),
+    )
+    .map_err(|e| e.to_string())?;
+    if let Some(candidates) = chosen {
+        Ok(trash_and_report(setup, candidates))
+    } else {
+        println!("Nothing was trashed.");
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+/// Moves `candidates` to the Trash, records them in the history, and prints
+/// the outcome. The one trashing path for both the picker and `--trash`.
+fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>) -> ExitCode {
+    let data_home = std::env::var_os("XDG_DATA_HOME");
+    let trasher = SystemTrash::new(&setup.home, data_home.as_deref());
+    let state_home = std::env::var_os("XDG_STATE_HOME");
+    let history = History::new(default_history_path(&setup.home, state_home.as_deref()));
+    let outcome = trash_candidates(candidates, &trasher, &history);
+    print!("{}", render_outcome(&outcome));
+    if outcome.had_errors() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 /// Scans the chosen roots. `--root` wins over the config's roots, which win

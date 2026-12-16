@@ -38,11 +38,11 @@ pub fn render_dry_run(plan: &TrashPlan, dormant_days: u64) -> String {
         candidates(plan.to_trash.len()),
         human_size(plan.total_reclaimable_size())
     );
-    if plan.left_out > 0 {
+    if !plan.left_out.is_empty() {
         let _ = writeln!(
             out,
             "Left out {} in projects changed in the last {dormant_days} days.",
-            plural(plan.left_out, "build artifact", "build artifacts")
+            plural(plan.left_out.len(), "build artifact", "build artifacts")
         );
     }
     out
@@ -93,7 +93,7 @@ fn push_row(out: &mut String, prefix: &str, c: &Candidate) {
     );
 }
 
-fn candidates(count: usize) -> String {
+pub(crate) fn candidates(count: usize) -> String {
     plural(count, "candidate", "candidates")
 }
 
@@ -123,7 +123,7 @@ pub fn unreadable_note(unreadable: usize) -> Option<String> {
 }
 
 /// Bytes in decimal units (kB, MB, GB), as Finder and most file managers show.
-fn human_size(bytes: u64) -> String {
+pub(crate) fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["kB", "MB", "GB", "TB", "PB"];
     if bytes < 1000 {
         return format!("{bytes} B");

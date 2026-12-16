@@ -3,9 +3,8 @@
 A Rust command-line app for finding and reclaiming disk space: caches, build
 artifacts, and other clutter.
 
-Status: `scan` finds build artifacts, and `clean --trash` moves those of
-dormant projects to the Trash. The picker, tool caches, app caches, and large
-files are still to come.
+Status: `scan` finds build artifacts; `clean` lets you pick which to move to
+the Trash. Tool caches, app caches, and large files are still to come.
 
 ## Usage
 
@@ -13,12 +12,20 @@ files are still to come.
 disk-cleanup scan                  # build artifacts under your home folder, largest first
 disk-cleanup scan --root ~/code    # scan another folder for this run
 disk-cleanup scan --json           # the same candidates as JSON
-disk-cleanup clean                 # dry run: what --trash would move
-disk-cleanup clean --trash         # move them to the Trash
+disk-cleanup clean                 # pick what to trash (in a terminal)
+disk-cleanup clean --no-picker     # dry run: what --trash would move
+disk-cleanup clean --trash         # skip the picker, trash dormant build artifacts
 ```
 
-`clean --trash` moves the build artifacts of dormant projects (no file
-changed in 30 days) to the Trash and records each one in
+In a terminal, `clean` opens the picker: a numbered checklist grouped by
+clutter kind, with build artifacts of dormant projects pre-ticked. Type row
+numbers or ranges (`1 3 5-8`) to tick or untick, `a` or `n` for all or none,
+then Enter. Only answering `y` to "Trash N candidates, <size>?" trashes
+anything; `q`, Esc then Enter, or Ctrl-C leave everything in place. Without
+a terminal (piped or scripted), `clean` is a dry run unless you pass `--trash`.
+
+A dormant project is one with no file changed in 30 days. Trashing, from the
+picker or `--trash`, moves each candidate to the Trash and records it in
 `~/.local/state/disk-cleanup/history.jsonl` (`$XDG_STATE_HOME` if set). It
 never deletes anything: empty the Trash to free the space. On Linux, a
 candidate on another disk than your home folder is skipped.
