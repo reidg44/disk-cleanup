@@ -27,7 +27,10 @@ artifacts, clutter). It deletes user files, so safety comes first.
   `src/config.rs` reads `config.toml` (add new keys to `KNOWN_KEYS`);
   `src/plan.rs` picks what `clean --trash` trashes (`src/dormant.rs` decides
   dormant projects); `src/picker.rs` is the picker's state and line-based
-  prompt (no terminal needed, so it is unit-tested); `src/trash.rs` is the only code that moves anything
+  prompt (no terminal needed, so it is unit-tested); `src/tool_cache.rs`
+  finds tool caches at known locations and `src/owner.rs` decides whether
+  their owner is running (`OwnerCheck`, faked in tests); `src/trash.rs` is
+  the only code that moves anything
   (ADR 0003); `src/history.rs` writes `history.jsonl`;
   `src/reclaimable.rs` measures reclaimable size; `src/report.rs` renders
   human/JSON output; `src/main.rs` is the clap CLI.
@@ -47,7 +50,13 @@ artifacts, clutter). It deletes user files, so safety comes first.
   `Trasher` (see `tests/clean.rs`). `no_source_file_deletes_permanently`
   fails the build on any `remove_*` call in `src/`.
 - Run the binary in tests through `tests/common::run`: it clears the
-  `XDG_*_HOME` variables so no real config, Trash, or history leaks in.
+  `XDG_*_HOME` and `TOOL_CACHE_VARS` variables so no real config, Trash,
+  history, or tool cache leaks in. A new tool-cache env var goes in
+  `TOOL_CACHE_VARS` (a unit test fails otherwise).
+- Never assume an owner isn't running in a CLI test: `cargo` runs the tests
+  and this machine runs `npm` and `bun` all day. CLI tests use config-added
+  tool caches with made-up owners; built-in ones go through a fake
+  `OwnerCheck`.
 
 ## Agent skills
 

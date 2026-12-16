@@ -97,6 +97,8 @@ mod tests {
             clutter_kind: ClutterKind::BuildArtifact,
             path: PathBuf::from("/p/target"),
             reclaimable_size: 42,
+            owners: Vec::new(),
+            in_use: false,
         };
         let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_000_000);
         history.record(&candidate, time).unwrap();

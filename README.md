@@ -3,24 +3,24 @@
 A Rust command-line app for finding and reclaiming disk space: caches, build
 artifacts, and other clutter.
 
-Status: `scan` finds build artifacts; `clean` lets you pick which to move to
-the Trash. Tool caches, app caches, and large files are still to come.
+Status: `scan` finds build artifacts and tool caches; `clean` lets you pick
+which to move to the Trash. App caches and large files are still to come.
 
 ## Usage
 
 ```bash
-disk-cleanup scan                  # build artifacts under your home folder, largest first
+disk-cleanup scan                  # build artifacts under your home folder, and tool caches
 disk-cleanup scan --root ~/code    # scan another folder for this run
 disk-cleanup scan --json           # the same candidates as JSON
 disk-cleanup clean                 # pick what to trash (in a terminal)
 disk-cleanup clean --no-picker     # dry run: what --trash would move
-disk-cleanup clean --trash         # skip the picker, trash dormant build artifacts
+disk-cleanup clean --trash         # skip the picker, trash what would be pre-ticked
 ```
 
 In a terminal, `clean` opens the picker: a numbered checklist grouped by
-clutter kind, with build artifacts of dormant projects pre-ticked. Type row
-numbers or ranges (`1 3 5-8`) to tick or untick, `a` or `n` for all or none,
-then Enter. Only answering `y` to "Trash N candidates, <size>?" trashes
+clutter kind, with build artifacts of dormant projects and tool caches
+pre-ticked. Type row numbers or ranges (`1 3 5-8`) to tick or untick, `a` or
+`n` for all or none, then Enter. Only answering `y` to "Trash N candidates, <size>?" trashes
 anything; `q`, Esc then Enter, or Ctrl-C leave everything in place. Without
 a terminal (piped or scripted), `clean` is a dry run unless you pass `--trash`.
 
@@ -30,8 +30,18 @@ picker or `--trash`, moves each candidate to the Trash and records it in
 never deletes anything: empty the Trash to free the space. On Linux, a
 candidate on another disk than your home folder is skipped.
 
-`scan` changes nothing on disk. It never enters `~/Library`, the Trash, or
-cloud-sync folders, and never follows symlinks.
+Tool caches are found at known locations, wherever your scan roots are:
+Cargo's registry and git caches (`$CARGO_HOME`), Homebrew
+(`$HOMEBREW_CACHE`), uv (`$UV_CACHE_DIR`), pip (`$PIP_CACHE_DIR`), bun
+(`$BUN_INSTALL_CACHE_DIR`), and npm (`$npm_config_cache`), using each tool's
+default folder on macOS or Linux when its variable isn't set. A tool cache
+whose owner (`cargo`, `brew`, `uv`, `pip`, `bun`, `npm`…) is running is
+**in use**: `scan` marks it `(in use)` (`"in_use": true` in JSON), the picker
+greys it out, and nothing trashes it, `--trash` included. The tool never runs
+a tool's own clean command; it moves the cache folder to the Trash.
+
+`scan` changes nothing on disk. Its search for build artifacts never enters
+`~/Library`, the Trash, or cloud-sync folders, and it never follows symlinks.
 
 ### Config file
 
@@ -43,7 +53,12 @@ optional:
 roots = ["~/code", "~/work"]   # scan roots, instead of your home folder
 excludes = ["~/code/vendor"]   # added on top of the built-in excludes
 dormant_days = 30              # days without changes before a project is dormant
+tool_caches = [                # extra tool caches: the folder and its owner's process name
+  { path = "~/.gradle/caches", owner = "gradle" },
+]
 ```
+
+A tool cache under one of your `excludes` is skipped.
 
 `--root` overrides `roots` for one run. `--config <path>` reads another file.
 An invalid file stops the run with a message naming the file and the bad key.

@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
+use crate::tool_cache::ToolCache;
+
 /// Every key the config file accepts. Later slices add theirs here.
-const KNOWN_KEYS: &[&str] = &["roots", "excludes", "dormant_days"];
+const KNOWN_KEYS: &[&str] = &["roots", "excludes", "dormant_days", "tool_caches"];
 
 /// Days without changes before a project counts as dormant, by default.
 pub const DEFAULT_DORMANT_DAYS: u64 = 30;
@@ -25,6 +27,8 @@ pub struct Config {
     pub excludes: Vec<PathBuf>,
     /// Days a project must go without changes to count as dormant.
     pub dormant_days: u64,
+    /// Tool caches added on top of the built-in ones (the `tool_caches` key).
+    pub tool_caches: Vec<ToolCache>,
 }
 
 impl Default for Config {
@@ -33,6 +37,7 @@ impl Default for Config {
             scan_roots: None,
             excludes: Vec::new(),
             dormant_days: DEFAULT_DORMANT_DAYS,
+            tool_caches: Vec::new(),
         }
     }
 }
@@ -133,10 +138,16 @@ impl Config {
             .map(|v| positive_integer("dormant_days", v))
             .transpose()?
             .unwrap_or(DEFAULT_DORMANT_DAYS);
+        let tool_caches = table
+            .get("tool_caches")
+            .map(|v| tool_cache_list(v, home))
+            .transpose()?
+            .unwrap_or_default();
         Ok(Self {
             scan_roots,
             excludes,
             dormant_days,
+            tool_caches,
         })
     }
 }
@@ -149,6 +160,43 @@ fn positive_integer(key: &str, value: &Value) -> Result<u64, String> {
             "`{key}` must be a whole number of at least 1, like {key} = 30"
         )),
     }
+}
+
+/// Reads `tool_caches`: a list of `{ path = "...", owner = "..." }` tables.
+fn tool_cache_list(value: &Value, home: &Path) -> Result<Vec<ToolCache>, String> {
+    let expected = "`tool_caches` must be a list like tool_caches = [{ path = \"~/.gradle/caches\", owner = \"gradle\" }]";
+    let Value::Array(items) = value else {
+        return Err(format!("{expected}, not a {}", value.type_str()));
+    };
+    items
+        .iter()
+        .map(|item| {
+            let Value::Table(entry) = item else {
+                return Err(format!("{expected}, but it holds a {}", item.type_str()));
+            };
+            if let Some(key) = entry.keys().find(|k| *k != "path" && *k != "owner") {
+                return Err(format!(
+                    "`tool_caches` entries take `path` and `owner`, not `{key}`"
+                ));
+            }
+            let (Some(Value::String(raw)), Some(Value::String(owner))) =
+                (entry.get("path"), entry.get("owner"))
+            else {
+                return Err(format!(
+                    "{expected}: each entry needs a `path` and an `owner` (the process name)"
+                ));
+            };
+            if owner.trim().is_empty() || owner.contains('/') {
+                return Err(format!(
+                    "`tool_caches` owner \"{owner}\" must be a process name, like \"gradle\""
+                ));
+            }
+            let path = expand_path(raw, home).ok_or_else(|| {
+                format!("`tool_caches` holds \"{raw}\"; paths must be absolute or start with ~/")
+            })?;
+            Ok(ToolCache::new(path, &[owner.trim()]))
+        })
+        .collect()
 }
 
 /// Reads `value` as a list of absolute or `~`-relative paths.
@@ -254,6 +302,41 @@ mod tests {
     }
 
     #[test]
+    fn tool_caches_take_a_path_and_an_owner() {
+        let config =
+            parse("tool_caches = [{ path = \"~/.gradle/caches\", owner = \"gradle\" }]").unwrap();
+        assert_eq!(
+            config.tool_caches,
+            vec![ToolCache::new(
+                PathBuf::from("/home/u/.gradle/caches"),
+                &["gradle"]
+            )]
+        );
+        for (bad, says) in [
+            ("tool_caches = [\"~/x\"]", "must be a list like"),
+            (
+                "tool_caches = [{ path = \"~/x\" }]",
+                "needs a `path` and an `owner`",
+            ),
+            (
+                "tool_caches = [{ path = \"x\", owner = \"y\" }]",
+                "absolute",
+            ),
+            (
+                "tool_caches = [{ path = \"~/x\", owner = \"/bin/y\" }]",
+                "process name",
+            ),
+            (
+                "tool_caches = [{ path = \"~/x\", owner = \"y\", size = 1 }]",
+                "not `size`",
+            ),
+        ] {
+            let err = parse(bad).unwrap_err();
+            assert!(err.contains(says), "{bad}: {err}");
+        }
+    }
+
+    #[test]
     fn empty_roots_are_refused() {
         assert!(parse("roots = []").unwrap_err().contains("at least one"));
     }
@@ -262,7 +345,8 @@ mod tests {
     fn unknown_key_lists_the_known_ones() {
         let err = parse("dormant = 3").unwrap_err();
         assert!(
-            err.contains("`dormant`") && err.contains("`roots`, `excludes`, `dormant_days`"),
+            err.contains("`dormant`")
+                && err.contains("`roots`, `excludes`, `dormant_days`, `tool_caches`"),
             "{err}"
         );
     }

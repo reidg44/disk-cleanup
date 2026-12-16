@@ -6,6 +6,7 @@ use std::time::SystemTime;
 use crate::dormant::is_dormant;
 use crate::exclude::Excludes;
 use crate::history::History;
+use crate::owner::OwnerCheck;
 use crate::scan::{Candidate, ClutterKind, ScanReport, total_reclaimable_size};
 use crate::trash::{TrashError, Trasher};
 
@@ -15,7 +16,8 @@ pub struct TrashPlan {
     /// Pre-tickable candidates, largest first: what `--trash` trashes.
     pub to_trash: Vec<Candidate>,
     /// Candidates left out because they aren't pre-tickable (build artifacts
-    /// of active projects), largest first. The picker shows them unticked.
+    /// of active projects, tool caches in use), largest first. The picker
+    /// shows them unticked.
     pub left_out: Vec<Candidate>,
 }
 
@@ -30,7 +32,7 @@ impl TrashPlan {
 /// Splits a scan into what the picker would pre-tick and the rest. A build
 /// artifact is pre-tickable when its project (the folder holding it) is
 /// dormant: no file outside its build artifacts and `excludes` changed after
-/// `cutoff`.
+/// `cutoff`. A tool cache is pre-tickable unless it is in use.
 #[must_use]
 pub fn plan(report: ScanReport, excludes: &Excludes, cutoff: SystemTime) -> TrashPlan {
     let mut plan = TrashPlan::default();
@@ -40,6 +42,7 @@ pub fn plan(report: ScanReport, excludes: &Excludes, cutoff: SystemTime) -> Tras
                 .path
                 .parent()
                 .is_some_and(|project| is_dormant(project, excludes, cutoff)),
+            ClutterKind::ToolCache => !candidate.in_use,
         };
         if pre_tickable {
             plan.to_trash.push(candidate);
@@ -55,6 +58,9 @@ pub fn plan(report: ScanReport, excludes: &Excludes, cutoff: SystemTime) -> Tras
 pub struct TrashOutcome {
     /// Candidates now in the Trash.
     pub trashed: Vec<Candidate>,
+    /// Candidates skipped because they are in use: marked so by the scan, or
+    /// their owner started running before they were trashed.
+    pub in_use: Vec<Candidate>,
     /// Candidates skipped because their disk has no Trash of its own.
     pub other_disk: Vec<Candidate>,
     /// Candidates that failed to trash, with the reason.
@@ -80,13 +86,24 @@ impl TrashOutcome {
 
 /// Trashes each candidate in turn and records each trashed one in `history`.
 /// A candidate that can't be trashed is skipped; the rest still go.
+///
+/// A candidate that is in use is never trashed: one the scan marked in use,
+/// or one whose owner `owner_check` now finds running (it may have started since
+/// the scan).
 pub fn trash_candidates(
     candidates: Vec<Candidate>,
     trasher: &dyn Trasher,
     history: &History,
+    owner_check: &dyn OwnerCheck,
 ) -> TrashOutcome {
     let mut outcome = TrashOutcome::default();
     for candidate in candidates {
+        if candidate.in_use
+            || (!candidate.owners.is_empty() && owner_check.any_running(&candidate.owners))
+        {
+            outcome.in_use.push(candidate);
+            continue;
+        }
         match trasher.trash(&candidate.path) {
             Ok(()) => {
                 if let Err(e) = history.record(&candidate, SystemTime::now()) {

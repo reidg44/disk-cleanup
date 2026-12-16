@@ -1,4 +1,5 @@
 //! The scan: a read-only walk of the scan root that finds build artifacts.
+//! Tool caches are found at known locations instead: see `tool_cache`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,12 +9,15 @@ use serde::Serialize;
 use crate::exclude::Excludes;
 use crate::reclaimable;
 
-/// One of the categories of clutter. This slice finds build artifacts only.
+/// One of the categories of clutter. The picker shows groups in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClutterKind {
     /// Output a build tool wrote inside a project folder.
     BuildArtifact,
+    /// A download or build cache kept by a developer tool, shared across
+    /// projects.
+    ToolCache,
 }
 
 impl ClutterKind {
@@ -22,6 +26,7 @@ impl ClutterKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::BuildArtifact => "build artifact",
+            Self::ToolCache => "tool cache",
         }
     }
 
@@ -30,6 +35,7 @@ impl ClutterKind {
     pub fn group_title(self) -> &'static str {
         match self {
             Self::BuildArtifact => "Build artifacts",
+            Self::ToolCache => "Tool caches",
         }
     }
 }
@@ -43,6 +49,12 @@ pub struct Candidate {
     pub path: PathBuf,
     /// Bytes the user gets back after trashing it and emptying the Trash.
     pub reclaimable_size: u64,
+    /// Process names of its owner (tool caches only). Empty when it has none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<String>,
+    /// Whether its owner was running at scan time. An in-use candidate can't
+    /// be ticked or trashed.
+    pub in_use: bool,
 }
 
 /// Everything one scan found.
@@ -55,6 +67,22 @@ pub struct ScanReport {
 }
 
 impl ScanReport {
+    /// Drops build artifacts inside any of `folders` (tool caches), so no
+    /// space is counted twice and nothing inside an in-use cache is picked.
+    pub fn drop_build_artifacts_inside(&mut self, folders: &[PathBuf]) {
+        self.candidates.retain(|c| {
+            c.clutter_kind != ClutterKind::BuildArtifact
+                || !folders.iter().any(|f| c.path.starts_with(f))
+        });
+    }
+
+    /// Adds `other`'s candidates and unreadable count, keeping largest first.
+    pub fn merge(&mut self, other: Self) {
+        self.candidates.extend(other.candidates);
+        self.unreadable += other.unreadable;
+        sort_largest_first(&mut self.candidates);
+    }
+
     /// Sum of every candidate's reclaimable size.
     #[must_use]
     pub fn total_reclaimable_size(&self) -> u64 {
@@ -160,6 +188,8 @@ pub fn scan(scan_root: &Path, excludes: &Excludes) -> ScanReport {
                     clutter_kind: ClutterKind::BuildArtifact,
                     path,
                     reclaimable_size: measured.reclaimable_size,
+                    owners: Vec::new(),
+                    in_use: false,
                 });
             } else {
                 stack.push(path);
@@ -171,7 +201,7 @@ pub fn scan(scan_root: &Path, excludes: &Excludes) -> ScanReport {
 }
 
 /// Sorts by reclaimable size, largest first, then by path.
-fn sort_largest_first(candidates: &mut [Candidate]) {
+pub(crate) fn sort_largest_first(candidates: &mut [Candidate]) {
     candidates.sort_by(|a, b| {
         b.reclaimable_size
             .cmp(&a.reclaimable_size)

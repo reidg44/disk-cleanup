@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use disk_cleanup::{
-    Excludes, History, Picker, TrashError, Trasher, plan, render_outcome, run_picker, scan,
-    trash_candidates,
+    Excludes, History, OwnerCheck, Picker, TrashError, Trasher, plan, render_outcome, run_picker,
+    scan, trash_candidates,
 };
 use tempfile::TempDir;
 
@@ -49,6 +49,15 @@ impl Trasher for FakeTrash {
         let n = fs::read_dir(&self.dir).unwrap().count();
         fs::rename(path, self.dir.join(n.to_string()))
             .map_err(|e| TrashError::Failed(e.to_string()))
+    }
+}
+
+/// No owner is ever running.
+struct NoOwnerRunning;
+
+impl OwnerCheck for NoOwnerRunning {
+    fn any_running(&self, _: &[String]) -> bool {
+        false
     }
 }
 
@@ -99,7 +108,7 @@ fn trashing_moves_candidates_and_records_history() {
     let trash = FakeTrash::new(home.join("fake-trash"));
     let history = History::new(home.join("state/history.jsonl"));
 
-    let outcome = trash_candidates(plan.to_trash, &trash, &history);
+    let outcome = trash_candidates(plan.to_trash, &trash, &history, &NoOwnerRunning);
 
     assert_eq!(outcome.trashed.len(), 1);
     assert!(!home.join("old/target").exists());
@@ -133,7 +142,7 @@ fn a_failure_or_other_disk_skips_that_candidate_only() {
     trash.broken.push(home.join("b/target"));
     let history = History::new(home.join("state/history.jsonl"));
 
-    let outcome = trash_candidates(plan.to_trash, &trash, &history);
+    let outcome = trash_candidates(plan.to_trash, &trash, &history, &NoOwnerRunning);
 
     assert_eq!(trash.asked.borrow().len(), 3, "every candidate was tried");
     assert_eq!(outcome.trashed.len(), 1);
@@ -165,7 +174,12 @@ fn summary_ends_with_empty_the_trash() {
     );
     let trash = FakeTrash::new(home.join("fake-trash"));
     let history = History::new(home.join("state/history.jsonl"));
-    let text = render_outcome(&trash_candidates(plan.to_trash, &trash, &history));
+    let text = render_outcome(&trash_candidates(
+        plan.to_trash,
+        &trash,
+        &history,
+        &NoOwnerRunning,
+    ));
     let last = text.lines().last().unwrap();
     // "Trashed 1 candidate, <size> reclaimable. Empty the Trash to free <size>."
     let size = last
@@ -196,7 +210,7 @@ fn picker_yes_trashes_the_ticked_candidates_like_trash_does() {
     let trash = FakeTrash::new(home.join("fake-trash"));
     let history = History::new(home.join("state/history.jsonl"));
 
-    let text = render_outcome(&trash_candidates(picked, &trash, &history));
+    let text = render_outcome(&trash_candidates(picked, &trash, &history, &NoOwnerRunning));
 
     assert!(!home.join("old/target").exists());
     assert!(!home.join("new/node_modules").exists());

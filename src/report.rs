@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::plan::{TrashOutcome, TrashPlan};
-use crate::scan::{Candidate, ScanReport};
+use crate::scan::{Candidate, ClutterKind, ScanReport};
 
 /// One row per candidate (clutter kind, reclaimable size, path), largest first,
 /// then a total. The unreadable note is separate: see [`unreadable_note`].
@@ -38,11 +38,25 @@ pub fn render_dry_run(plan: &TrashPlan, dormant_days: u64) -> String {
         candidates(plan.to_trash.len()),
         human_size(plan.total_reclaimable_size())
     );
-    if !plan.left_out.is_empty() {
+    let in_use = plan.left_out.iter().filter(|c| c.in_use).count();
+    let active = plan
+        .left_out
+        .iter()
+        .filter(|c| c.clutter_kind == ClutterKind::BuildArtifact)
+        .count();
+    if active > 0 {
         let _ = writeln!(
             out,
             "Left out {} in projects changed in the last {dormant_days} days.",
-            plural(plan.left_out.len(), "build artifact", "build artifacts")
+            plural(active, "build artifact", "build artifacts")
+        );
+    }
+    if in_use > 0 {
+        let _ = writeln!(
+            out,
+            "Left out {} in use: {} owner is running.",
+            plural(in_use, "tool cache", "tool caches"),
+            if in_use == 1 { "its" } else { "their" }
         );
     }
     out
@@ -55,6 +69,13 @@ pub fn render_outcome(outcome: &TrashOutcome) -> String {
     let mut out = String::new();
     for c in &outcome.trashed {
         push_row(&mut out, "Trashed  ", c);
+    }
+    for c in &outcome.in_use {
+        let _ = writeln!(
+            out,
+            "Can't trash (in use, its owner is running): {}",
+            c.path.display()
+        );
     }
     for c in &outcome.other_disk {
         let _ = writeln!(out, "Can't trash (other disk): {}", c.path.display());
@@ -82,15 +103,22 @@ pub fn render_outcome(outcome: &TrashOutcome) -> String {
     out
 }
 
-/// One candidate row: clutter kind, reclaimable size, path.
+/// One candidate row: clutter kind, reclaimable size, path, and "(in use)"
+/// when its owner is running.
 fn push_row(out: &mut String, prefix: &str, c: &Candidate) {
     let _ = writeln!(
         out,
-        "{prefix}{:<15} {:>9}  {}",
+        "{prefix}{:<15} {:>9}  {}{}",
         c.clutter_kind.label(),
         human_size(c.reclaimable_size),
-        c.path.display()
+        c.path.display(),
+        in_use_note(c)
     );
+}
+
+/// "  (in use)" for an in-use candidate, else nothing.
+pub(crate) fn in_use_note(c: &Candidate) -> &'static str {
+    if c.in_use { "  (in use)" } else { "" }
 }
 
 pub(crate) fn candidates(count: usize) -> String {

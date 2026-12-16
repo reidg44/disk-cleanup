@@ -8,19 +8,25 @@ mod config;
 mod dormant;
 mod exclude;
 mod history;
+mod owner;
 mod picker;
 mod plan;
 mod reclaimable;
 mod report;
 mod scan;
+mod tool_cache;
 mod trash;
 mod xdg;
 
 pub use config::{Config, ConfigError, IfMissing, default_path as default_config_path};
 pub use exclude::Excludes;
 pub use history::{History, default_path as default_history_path};
-pub use picker::{Picker, Row, run_picker};
+pub use owner::{OwnerCheck, RunningProcesses};
+pub use picker::{Picker, Refusal, Row, run_picker};
 pub use plan::{TrashOutcome, TrashPlan, plan, trash_candidates};
 pub use report::{render_dry_run, render_human, render_json, render_outcome, unreadable_note};
 pub use scan::{Candidate, ClutterKind, ScanReport, scan, scan_all};
+pub use tool_cache::{
+    Os, TOOL_CACHE_VARS, ToolCache, find as find_tool_caches, known as known_tool_caches,
+};
 pub use trash::{SystemTrash, TrashError, Trasher};

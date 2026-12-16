@@ -12,7 +12,8 @@ pub fn write_file(path: &Path, len: usize) {
 }
 
 /// Runs the binary with `HOME` at `home`, plus `args` and `env`. Clears the
-/// `XDG_*_HOME` variables first so no real config, Trash, or history is used.
+/// `XDG_*_HOME` and tool-cache variables (`CARGO_HOME`, …) first so no real
+/// config, Trash, history, or tool cache is used.
 #[allow(dead_code)] // Not every test binary runs the CLI.
 pub fn run(home: &Path, args: &[&str], env: &[(&str, &Path)]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_disk-cleanup"));
@@ -21,6 +22,9 @@ pub fn run(home: &Path, args: &[&str], env: &[(&str, &Path)]) -> Output {
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_STATE_HOME");
+    for var in disk_cleanup::TOOL_CACHE_VARS {
+        cmd.env_remove(var);
+    }
     for (key, value) in env {
         cmd.env(key, value);
     }

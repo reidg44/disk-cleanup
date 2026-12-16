@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 
 use crate::plan::TrashPlan;
-use crate::report::{candidates, human_size};
+use crate::report::{candidates, human_size, in_use_note};
 use crate::scan::Candidate;
 
 /// One candidate in the picker and whether it is ticked.
@@ -32,10 +32,14 @@ pub struct Picker {
 
 impl Picker {
     /// Builds the picker from a plan: its pre-tickable candidates start
-    /// ticked, the ones it left out start unticked.
+    /// ticked, the ones it left out start unticked. An in-use candidate is
+    /// never ticked.
     #[must_use]
     pub fn new(plan: TrashPlan) -> Self {
-        let ticked = plan.to_trash.into_iter().map(|c| (c, true));
+        let ticked = plan.to_trash.into_iter().map(|c| {
+            let tick = !c.in_use;
+            (c, tick)
+        });
         let unticked = plan.left_out.into_iter().map(|c| (c, false));
         let mut rows: Vec<Row> = ticked
             .chain(unticked)
@@ -67,22 +71,26 @@ impl Picker {
         self.rows.is_empty()
     }
 
-    /// Ticks or unticks row `number` (counted from 1). Returns `false` when
-    /// there is no such row.
-    pub fn toggle(&mut self, number: usize) -> bool {
-        match number.checked_sub(1).and_then(|i| self.rows.get_mut(i)) {
-            Some(row) => {
-                row.ticked = !row.ticked;
-                true
-            }
-            None => false,
+    /// Ticks or unticks row `number` (counted from 1).
+    ///
+    /// # Errors
+    /// When there is no such row, or the row is in use and can't be ticked.
+    pub fn toggle(&mut self, number: usize) -> Result<(), Refusal> {
+        let row = number
+            .checked_sub(1)
+            .and_then(|i| self.rows.get_mut(i))
+            .ok_or(Refusal::NoSuchRow)?;
+        if row.candidate.in_use {
+            return Err(Refusal::InUse);
         }
+        row.ticked = !row.ticked;
+        Ok(())
     }
 
-    /// Ticks every row, or unticks every row.
+    /// Ticks every row that isn't in use, or unticks every row.
     pub fn set_all(&mut self, ticked: bool) {
         for row in &mut self.rows {
-            row.ticked = ticked;
+            row.ticked = ticked && !row.candidate.in_use;
         }
     }
 
@@ -135,14 +143,24 @@ impl Picker {
                     human_size(members.map(|r| r.candidate.reclaimable_size).sum())
                 );
             }
-            let _ = writeln!(
-                out,
-                "  [{}] {:>width$}  {:>9}  {}",
-                if row.ticked { 'x' } else { ' ' },
+            let line = format!(
+                "  [{}] {:>width$}  {:>9}  {}{}",
+                match (row.candidate.in_use, row.ticked) {
+                    (true, _) => '-',
+                    (false, true) => 'x',
+                    (false, false) => ' ',
+                },
                 i + 1,
                 human_size(row.candidate.reclaimable_size),
-                row.candidate.path.display()
+                row.candidate.path.display(),
+                in_use_note(&row.candidate)
             );
+            if row.candidate.in_use {
+                // Greyed out (dim), as the picker only runs in a terminal.
+                let _ = writeln!(out, "{DIM}{line}{RESET}");
+            } else {
+                let _ = writeln!(out, "{line}");
+            }
         }
         let _ = writeln!(out, "{}", self.total_line());
         out
@@ -169,6 +187,19 @@ impl Picker {
         )
     }
 }
+
+/// Why a row couldn't be ticked or unticked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// There is no row with that number.
+    NoSuchRow,
+    /// The row is in use: its owner is running.
+    InUse,
+}
+
+/// Terminal codes that grey out an in-use row, and end the greying.
+const DIM: &str = "\x1b[2m";
+const RESET: &str = "\x1b[0m";
 
 /// One line typed at the picker's prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,13 +286,24 @@ pub fn run_picker(
             Ok(Command::TickAll) => picker.set_all(true),
             Ok(Command::UntickAll) => picker.set_all(false),
             Ok(Command::Toggle(numbers)) => {
-                let missing: Vec<String> = numbers
-                    .into_iter()
-                    .filter(|&n| !picker.toggle(n))
-                    .map(|n| n.to_string())
-                    .collect();
+                let mut missing = Vec::new();
+                let mut in_use = Vec::new();
+                for n in numbers {
+                    match picker.toggle(n) {
+                        Ok(()) => {}
+                        Err(Refusal::NoSuchRow) => missing.push(n.to_string()),
+                        Err(Refusal::InUse) => in_use.push(n.to_string()),
+                    }
+                }
                 if !missing.is_empty() {
                     writeln!(output, "No row {}.", missing.join(", "))?;
+                }
+                if !in_use.is_empty() {
+                    writeln!(
+                        output,
+                        "Row {} in use (its owner is running), so it can't be ticked.",
+                        in_use.join(", ")
+                    )?;
                 }
             }
             Err(message) => {
@@ -304,6 +346,8 @@ mod tests {
             clutter_kind: ClutterKind::BuildArtifact,
             path: PathBuf::from(path),
             reclaimable_size: size,
+            owners: Vec::new(),
+            in_use: false,
         }
     }
 
@@ -364,7 +408,7 @@ mod tests {
              \x20 [x] 3     2.0 kB  /b/target\n\
              Ticked: 2 of 3 candidates, 7.0 kB\n"
         );
-        picker.toggle(1);
+        picker.toggle(1).unwrap();
         assert!(
             picker
                 .render()
@@ -375,10 +419,10 @@ mod tests {
     #[test]
     fn toggle_set_all_and_missing_rows() {
         let mut picker = sample();
-        assert!(picker.toggle(2));
+        assert_eq!(picker.toggle(2), Ok(()));
         assert_eq!(paths(&picker.ticked()), vec!["/b/target"]);
-        assert!(!picker.toggle(0));
-        assert!(!picker.toggle(4));
+        assert_eq!(picker.toggle(0), Err(Refusal::NoSuchRow));
+        assert_eq!(picker.toggle(4), Err(Refusal::NoSuchRow));
         picker.set_all(true);
         assert_eq!(picker.ticked().len(), 3);
         picker.set_all(false);
@@ -392,6 +436,45 @@ mod tests {
             sample().confirm_question(),
             "Trash 2 candidates, 7.0 kB? [y/N] "
         );
+    }
+
+    /// A free tool cache (pre-ticked) and one in use, beside the sample.
+    fn with_tool_caches() -> Picker {
+        let cache = |path: &str, size, in_use| Candidate {
+            clutter_kind: ClutterKind::ToolCache,
+            owners: vec!["cargo".to_owned()],
+            in_use,
+            ..candidate(path, size)
+        };
+        Picker::new(TrashPlan {
+            to_trash: vec![candidate("/old/target", 5_000), cache("/uv", 3_000, false)],
+            left_out: vec![cache("/cargo/registry", 9_000, true)],
+        })
+    }
+
+    #[test]
+    fn in_use_rows_are_greyed_and_never_ticked() {
+        let mut picker = with_tool_caches();
+        let text = picker.render();
+        assert!(text.contains("Tool caches (2, 12.0 kB)\n"), "{text}");
+        assert!(text.contains("  [x] 3     3.0 kB  /uv\n"), "{text}");
+        assert!(
+            text.contains("\x1b[2m  [-] 2     9.0 kB  /cargo/registry  (in use)\x1b[0m\n"),
+            "{text}"
+        );
+        assert_eq!(picker.toggle(2), Err(Refusal::InUse));
+        picker.set_all(true);
+        assert_eq!(paths(&picker.ticked()), vec!["/old/target", "/uv"]);
+    }
+
+    #[test]
+    fn ticking_an_in_use_row_says_why() {
+        let mut out = Vec::new();
+        let picked =
+            run_picker(with_tool_caches(), &mut Cursor::new("2\n\ny\n"), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("Row 2 in use (its owner is running)"), "{out}");
+        assert_eq!(paths(&picked.unwrap()), vec!["/old/target", "/uv"]);
     }
 
     #[test]

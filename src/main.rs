@@ -7,9 +7,10 @@ use std::time::{Duration, SystemTime};
 
 use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
-    Candidate, Config, Excludes, History, IfMissing, Picker, ScanReport, SystemTrash,
-    default_config_path, default_history_path, plan, render_dry_run, render_human, render_json,
-    render_outcome, run_picker, scan_all, trash_candidates, unreadable_note,
+    Candidate, Config, Excludes, History, IfMissing, Os, Picker, RunningProcesses, ScanReport,
+    SystemTrash, default_config_path, default_history_path, find_tool_caches, known_tool_caches,
+    plan, render_dry_run, render_human, render_json, render_outcome, run_picker, scan_all,
+    trash_candidates, unreadable_note,
 };
 
 /// Find and reclaim disk space from caches, build artifacts, and other clutter.
@@ -34,18 +35,17 @@ enum Command {
         json: bool,
     },
     /// Pick clutter to move to the Trash. In a terminal this opens the
-    /// picker; otherwise it lists the build artifacts of dormant projects and
-    /// changes nothing, unless --trash is passed.
+    /// picker; otherwise it lists what --trash would move (build artifacts of
+    /// dormant projects, tool caches not in use) and changes nothing.
     Clean {
         #[command(flatten)]
         roots: RootArgs,
-        /// Skip the picker and move the build artifacts of dormant projects to
-        /// the Trash. Nothing is ever deleted permanently: empty the Trash to
-        /// free the space.
+        /// Skip the picker and move the build artifacts of dormant projects
+        /// and the tool caches not in use to the Trash. Nothing is ever
+        /// deleted permanently: empty the Trash to free the space.
         #[arg(long)]
         trash: bool,
-        /// Don't open the picker; only list the build artifacts of dormant
-        /// projects (with --trash, trash them).
+        /// Don't open the picker; only list what --trash would move.
         #[arg(long)]
         no_picker: bool,
     },
@@ -192,7 +192,9 @@ fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>) -> ExitCode {
     let trasher = SystemTrash::new(&setup.home, data_home.as_deref());
     let state_home = std::env::var_os("XDG_STATE_HOME");
     let history = History::new(default_history_path(&setup.home, state_home.as_deref()));
-    let outcome = trash_candidates(candidates, &trasher, &history);
+    // A fresh look at the processes: an owner may have started since the scan.
+    let owners = RunningProcesses::snapshot();
+    let outcome = trash_candidates(candidates, &trasher, &history, &owners);
     print!("{}", render_outcome(&outcome));
     if outcome.had_errors() {
         ExitCode::FAILURE
@@ -201,8 +203,9 @@ fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>) -> ExitCode {
     }
 }
 
-/// Scans the chosen roots. `--root` wins over the config's roots, which win
-/// over the home folder.
+/// Scans the chosen roots for build artifacts, and the known locations (plus
+/// the config's) for tool caches. `--root` wins over the config's roots,
+/// which win over the home folder; it doesn't change where tool caches are.
 fn scan(setup: &Setup, roots: RootArgs) -> Result<ScanReport, String> {
     let (scan_roots, from_config) = match (roots.scan_roots, &setup.config.scan_roots) {
         (flags, _) if !flags.is_empty() => (flags, false),
@@ -224,7 +227,26 @@ fn scan(setup: &Setup, roots: RootArgs) -> Result<ScanReport, String> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(scan_all(&scan_roots, &setup.excludes))
+    let mut report = scan_all(&scan_roots, &setup.excludes);
+    let mut caches = known_tool_caches(&setup.home, Os::current(), &|name| std::env::var_os(name));
+    caches.extend(setup.config.tool_caches.iter().cloned());
+    // Only the config's excludes apply: the built-in ones (~/Library) hold
+    // known tool caches on macOS.
+    let config_excludes: Vec<PathBuf> = setup
+        .config
+        .excludes
+        .iter()
+        .map(|e| e.canonicalize().unwrap_or_else(|_| e.clone()))
+        .collect();
+    let tool_caches = find_tool_caches(&caches, &config_excludes, &RunningProcesses::snapshot());
+    let cache_folders: Vec<PathBuf> = tool_caches
+        .candidates
+        .iter()
+        .map(|c| c.path.clone())
+        .collect();
+    report.drop_build_artifacts_inside(&cache_folders);
+    report.merge(tool_caches);
+    Ok(report)
 }
 
 /// The unreadable note goes on stderr, so `--json` output stays valid JSON.
