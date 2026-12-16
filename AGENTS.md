@@ -21,6 +21,13 @@ artifacts, clutter). It deletes user files, so safety comes first.
   `pre-commit install`, never gitleaks.
 - No dev server, so no port is reserved.
 
+## Layout
+
+- `src/scan.rs` walks the scan root; `src/exclude.rs` holds excludes;
+  `src/reclaimable.rs` measures reclaimable size; `src/report.rs` renders
+  human/JSON output; `src/main.rs` is the clap CLI.
+- Integration tests live in `tests/`, with shared helpers in `tests/common/`.
+
 ## Gotchas
 
 - The tool only ever moves files to the Trash. Never hard-delete, under any

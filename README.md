@@ -3,7 +3,19 @@
 A Rust command-line app for finding and reclaiming disk space: caches, build
 artifacts, and other clutter.
 
-Status: scaffold only. No cleanup logic yet.
+Status: `scan` finds build artifacts. Tool caches, app caches, large files,
+and `clean` are still to come.
+
+## Usage
+
+```bash
+disk-cleanup scan                  # build artifacts under your home folder, largest first
+disk-cleanup scan --root ~/code    # scan another folder for this run
+disk-cleanup scan --json           # the same candidates as JSON
+```
+
+`scan` changes nothing on disk. It never enters `~/Library`, the Trash, or
+cloud-sync folders, and never follows symlinks.
 
 ## Setup (fresh machine, macOS)
 

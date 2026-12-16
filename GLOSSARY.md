@@ -62,7 +62,8 @@ _Avoid_: stale project, inactive project, old project
 
 **Reclaimable size**:
 The disk space a candidate actually occupies, counting hardlinked files once.
-The space the user gets back after trashing it and emptying the Trash.
+The space the user gets back after trashing it and emptying the Trash, so a
+hardlinked file counts only when every link to it sits inside the candidate.
 _Avoid_: size, apparent size, file size
 
 ## Workflow

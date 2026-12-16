@@ -6,6 +6,9 @@ description = "Find and reclaim disk space from caches, build artifacts, and oth
 publish = false
 
 [dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -14,3 +17,6 @@ missing_docs = "warn"
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+
+[dev-dependencies]
+tempfile = "3.27.0"

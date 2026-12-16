@@ -1,0 +1,139 @@
+//! The scan: a read-only walk of the scan root that finds build artifacts.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::exclude::Excludes;
+use crate::reclaimable;
+
+/// One of the categories of clutter. This slice finds build artifacts only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClutterKind {
+    /// Output a build tool wrote inside a project folder.
+    BuildArtifact,
+}
+
+impl ClutterKind {
+    /// The glossary name, for human output.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BuildArtifact => "build artifact",
+        }
+    }
+}
+
+/// One piece of clutter the scan found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Candidate {
+    /// Which clutter kind it is.
+    pub clutter_kind: ClutterKind,
+    /// Where it is.
+    pub path: PathBuf,
+    /// Bytes the user gets back after trashing it and emptying the Trash.
+    pub reclaimable_size: u64,
+}
+
+/// Everything one scan found.
+#[derive(Debug, Clone, Default)]
+pub struct ScanReport {
+    /// Candidates, largest reclaimable size first.
+    pub candidates: Vec<Candidate>,
+    /// Folders the scan couldn't read and skipped.
+    pub unreadable: usize,
+}
+
+impl ScanReport {
+    /// Sum of every candidate's reclaimable size.
+    #[must_use]
+    pub fn total_reclaimable_size(&self) -> u64 {
+        self.candidates.iter().map(|c| c.reclaimable_size).sum()
+    }
+}
+
+/// Build-artifact folder names and the markers that make them count. Any one
+/// marker beside the folder is enough.
+const BUILD_ARTIFACTS: &[(&str, &[&str])] = &[
+    ("target", &["Cargo.toml"]),
+    ("node_modules", &["package.json"]),
+    ("bower_components", &["bower.json"]),
+    (".next", &["package.json"]),
+    (".venv", &["pyproject.toml", "requirements.txt", "setup.py"]),
+    (".tox", &["tox.ini", "pyproject.toml", "setup.py"]),
+    (".build", &["Package.swift"]),
+    (
+        ".gradle",
+        &[
+            "build.gradle",
+            "build.gradle.kts",
+            "settings.gradle",
+            "settings.gradle.kts",
+        ],
+    ),
+    (".zig-cache", &["build.zig"]),
+];
+
+/// Whether `dir` is a build artifact: its marker sits beside it.
+fn is_build_artifact(dir: &Path) -> bool {
+    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
+        return false;
+    };
+    BUILD_ARTIFACTS
+        .iter()
+        .filter(|(folder, _)| name == *folder)
+        .flat_map(|(_, markers)| markers.iter())
+        .any(|marker| parent.join(marker).is_file())
+}
+
+/// Walks `scan_root` and returns every build artifact under it, largest first.
+///
+/// Never follows symlinks, never enters an exclude (a scan root inside one finds
+/// nothing), and never descends into a build artifact, so nested ones aren't
+/// listed twice. Changes nothing on disk.
+#[must_use]
+pub fn scan(scan_root: &Path, excludes: &Excludes) -> ScanReport {
+    let mut report = ScanReport::default();
+    if excludes.covers(scan_root) {
+        return report;
+    }
+    let mut stack = vec![scan_root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            report.unreadable += 1;
+            continue;
+        };
+        for entry in entries.flatten() {
+            // DirEntry::file_type does not follow symlinks.
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if !file_type.is_dir() {
+                continue;
+            }
+            let path = entry.path();
+            if excludes.contains(&path) {
+                continue;
+            }
+            if is_build_artifact(&path) {
+                let measured = reclaimable::measure(&path);
+                report.unreadable += measured.unreadable;
+                report.candidates.push(Candidate {
+                    clutter_kind: ClutterKind::BuildArtifact,
+                    path,
+                    reclaimable_size: measured.reclaimable_size,
+                });
+            } else {
+                stack.push(path);
+            }
+        }
+    }
+    report.candidates.sort_by(|a, b| {
+        b.reclaimable_size
+            .cmp(&a.reclaimable_size)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    report
+}
