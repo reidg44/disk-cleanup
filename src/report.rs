@@ -2,7 +2,8 @@
 
 use std::fmt::Write as _;
 
-use crate::scan::ScanReport;
+use crate::plan::{TrashOutcome, TrashPlan};
+use crate::scan::{Candidate, ScanReport};
 
 /// One row per candidate (clutter kind, reclaimable size, path), largest first,
 /// then a total. The unreadable note is separate: see [`unreadable_note`].
@@ -10,26 +11,94 @@ use crate::scan::ScanReport;
 pub fn render_human(report: &ScanReport) -> String {
     let mut out = String::new();
     for c in &report.candidates {
-        let _ = writeln!(
-            out,
-            "{:<15} {:>9}  {}",
-            c.clutter_kind.label(),
-            human_size(c.reclaimable_size),
-            c.path.display()
-        );
+        push_row(&mut out, "", c);
     }
     let count = report.candidates.len();
     let _ = writeln!(
         out,
-        "Total: {count} {}, {} reclaimable",
-        if count == 1 {
-            "candidate"
-        } else {
-            "candidates"
-        },
+        "Total: {}, {} reclaimable",
+        candidates(count),
         human_size(report.total_reclaimable_size())
     );
     out
+}
+
+/// A `clean` dry run: the candidates `--trash` would trash, then a line
+/// saying nothing changed, and how many active projects' build artifacts were
+/// left out.
+#[must_use]
+pub fn render_dry_run(plan: &TrashPlan, dormant_days: u64) -> String {
+    let mut out = String::new();
+    for c in &plan.to_trash {
+        push_row(&mut out, "", c);
+    }
+    let _ = writeln!(
+        out,
+        "Dry run: would trash {}, {} reclaimable. Nothing was changed; run `clean --trash` to move them to the Trash.",
+        candidates(plan.to_trash.len()),
+        human_size(plan.total_reclaimable_size())
+    );
+    if plan.left_out > 0 {
+        let _ = writeln!(
+            out,
+            "Left out {} in projects changed in the last {dormant_days} days.",
+            plural(plan.left_out, "build artifact", "build artifacts")
+        );
+    }
+    out
+}
+
+/// A `clean --trash` run: one row per candidate trashed, skipped, or failed,
+/// then the summary, ending with "Empty the Trash to free <size>".
+#[must_use]
+pub fn render_outcome(outcome: &TrashOutcome) -> String {
+    let mut out = String::new();
+    for c in &outcome.trashed {
+        push_row(&mut out, "Trashed  ", c);
+    }
+    for c in &outcome.other_disk {
+        let _ = writeln!(out, "Can't trash (other disk): {}", c.path.display());
+    }
+    for (c, why) in &outcome.failed {
+        let _ = writeln!(out, "Couldn't trash {}: {why}", c.path.display());
+    }
+    for (c, why) in &outcome.history_failed {
+        let _ = writeln!(
+            out,
+            "Trashed {} but couldn't record it in the history: {why}",
+            c.path.display()
+        );
+    }
+    if outcome.trashed.is_empty() {
+        out.push_str("Nothing was trashed.\n");
+    } else {
+        let size = human_size(outcome.trashed_reclaimable_size());
+        let _ = writeln!(
+            out,
+            "Trashed {}, {size} reclaimable. Empty the Trash to free {size}.",
+            candidates(outcome.trashed.len())
+        );
+    }
+    out
+}
+
+/// One candidate row: clutter kind, reclaimable size, path.
+fn push_row(out: &mut String, prefix: &str, c: &Candidate) {
+    let _ = writeln!(
+        out,
+        "{prefix}{:<15} {:>9}  {}",
+        c.clutter_kind.label(),
+        human_size(c.reclaimable_size),
+        c.path.display()
+    );
+}
+
+fn candidates(count: usize) -> String {
+    plural(count, "candidate", "candidates")
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 /// The candidates as a JSON array of `{clutter_kind, path, reclaimable_size}`.

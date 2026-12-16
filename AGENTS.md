@@ -25,6 +25,9 @@ artifacts, clutter). It deletes user files, so safety comes first.
 
 - `src/scan.rs` walks the scan roots; `src/exclude.rs` holds excludes;
   `src/config.rs` reads `config.toml` (add new keys to `KNOWN_KEYS`);
+  `src/plan.rs` picks what `clean --trash` trashes (`src/dormant.rs` decides
+  dormant projects); `src/trash.rs` is the only code that moves anything
+  (ADR 0003); `src/history.rs` writes `history.jsonl`;
   `src/reclaimable.rs` measures reclaimable size; `src/report.rs` renders
   human/JSON output; `src/main.rs` is the clap CLI.
 - Integration tests live in `tests/`, with shared helpers in `tests/common/`.
@@ -39,8 +42,11 @@ artifacts, clutter). It deletes user files, so safety comes first.
 - Use the terms in `GLOSSARY.md` (candidate, clutter kind, reclaimable size…)
   in code, tests, and tickets.
 - Tests that touch the filesystem must use a temp dir, never real user paths.
-- Run the binary in tests through `tests/common::run`: it clears
-  `XDG_CONFIG_HOME` so a real config file never leaks in.
+- Never call `clean --trash` against the real Trash in tests: use a fake
+  `Trasher` (see `tests/clean.rs`). `no_source_file_deletes_permanently`
+  fails the build on any `remove_*` call in `src/`.
+- Run the binary in tests through `tests/common::run`: it clears the
+  `XDG_*_HOME` variables so no real config, Trash, or history leaks in.
 
 ## Agent skills
 

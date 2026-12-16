@@ -12,4 +12,5 @@ any mistake (a wrong marker, a bad exclude, a misread pick) can be undone.
 - Tool caches are trashed as folders, not cleared through the owner's command,
   and are skipped while the owner is running.
 - On Linux, a candidate on a disk with no Trash of its own is skipped rather
-  than copied into the home Trash.
+  than copied into the home Trash. For now every candidate on another disk
+  is skipped (ADR 0003).

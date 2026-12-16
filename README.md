@@ -3,8 +3,9 @@
 A Rust command-line app for finding and reclaiming disk space: caches, build
 artifacts, and other clutter.
 
-Status: `scan` finds build artifacts. Tool caches, app caches, large files,
-and `clean` are still to come.
+Status: `scan` finds build artifacts, and `clean --trash` moves those of
+dormant projects to the Trash. The picker, tool caches, app caches, and large
+files are still to come.
 
 ## Usage
 
@@ -12,7 +13,15 @@ and `clean` are still to come.
 disk-cleanup scan                  # build artifacts under your home folder, largest first
 disk-cleanup scan --root ~/code    # scan another folder for this run
 disk-cleanup scan --json           # the same candidates as JSON
+disk-cleanup clean                 # dry run: what --trash would move
+disk-cleanup clean --trash         # move them to the Trash
 ```
+
+`clean --trash` moves the build artifacts of dormant projects (no file
+changed in 30 days) to the Trash and records each one in
+`~/.local/state/disk-cleanup/history.jsonl` (`$XDG_STATE_HOME` if set). It
+never deletes anything: empty the Trash to free the space. On Linux, a
+candidate on another disk than your home folder is skipped.
 
 `scan` changes nothing on disk. It never enters `~/Library`, the Trash, or
 cloud-sync folders, and never follows symlinks.
@@ -26,6 +35,7 @@ optional:
 ```toml
 roots = ["~/code", "~/work"]   # scan roots, instead of your home folder
 excludes = ["~/code/vendor"]   # added on top of the built-in excludes
+dormant_days = 30              # days without changes before a project is dormant
 ```
 
 `--root` overrides `roots` for one run. `--config <path>` reads another file.

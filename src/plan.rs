@@ -1,0 +1,104 @@
+//! Choosing the candidates a non-interactive `clean --trash` may trash, and
+//! trashing them. Trashing happens only through a [`Trasher`] (ADR 0002).
+
+use std::time::SystemTime;
+
+use crate::dormant::is_dormant;
+use crate::exclude::Excludes;
+use crate::history::History;
+use crate::scan::{Candidate, ClutterKind, ScanReport, total_reclaimable_size};
+use crate::trash::{TrashError, Trasher};
+
+/// What a `clean --trash` run would trash, from one scan.
+#[derive(Debug, Clone, Default)]
+pub struct TrashPlan {
+    /// Pre-tickable candidates, largest first: what `--trash` trashes.
+    pub to_trash: Vec<Candidate>,
+    /// How many build artifacts were left out because their project isn't
+    /// dormant.
+    pub left_out: usize,
+}
+
+impl TrashPlan {
+    /// Sum of the reclaimable sizes of [`TrashPlan::to_trash`].
+    #[must_use]
+    pub fn total_reclaimable_size(&self) -> u64 {
+        total_reclaimable_size(&self.to_trash)
+    }
+}
+
+/// Splits a scan into what the picker would pre-tick and the rest. A build
+/// artifact is pre-tickable when its project (the folder holding it) is
+/// dormant: no file outside its build artifacts and `excludes` changed after
+/// `cutoff`.
+#[must_use]
+pub fn plan(report: ScanReport, excludes: &Excludes, cutoff: SystemTime) -> TrashPlan {
+    let mut plan = TrashPlan::default();
+    for candidate in report.candidates {
+        let pre_tickable = match candidate.clutter_kind {
+            ClutterKind::BuildArtifact => candidate
+                .path
+                .parent()
+                .is_some_and(|project| is_dormant(project, excludes, cutoff)),
+        };
+        if pre_tickable {
+            plan.to_trash.push(candidate);
+        } else {
+            plan.left_out += 1;
+        }
+    }
+    plan
+}
+
+/// What happened when a `clean --trash` run trashed its candidates.
+#[derive(Debug, Clone, Default)]
+pub struct TrashOutcome {
+    /// Candidates now in the Trash.
+    pub trashed: Vec<Candidate>,
+    /// Candidates skipped because their disk has no Trash of its own.
+    pub other_disk: Vec<Candidate>,
+    /// Candidates that failed to trash, with the reason.
+    pub failed: Vec<(Candidate, String)>,
+    /// Trashed candidates whose history line couldn't be written, with the
+    /// reason.
+    pub history_failed: Vec<(Candidate, String)>,
+}
+
+impl TrashOutcome {
+    /// Sum of the reclaimable sizes of [`TrashOutcome::trashed`].
+    #[must_use]
+    pub fn trashed_reclaimable_size(&self) -> u64 {
+        total_reclaimable_size(&self.trashed)
+    }
+
+    /// Whether anything went wrong (a failed trash or history line).
+    #[must_use]
+    pub fn had_errors(&self) -> bool {
+        !self.failed.is_empty() || !self.history_failed.is_empty()
+    }
+}
+
+/// Trashes each candidate in turn and records each trashed one in `history`.
+/// A candidate that can't be trashed is skipped; the rest still go.
+pub fn trash_candidates(
+    candidates: Vec<Candidate>,
+    trasher: &dyn Trasher,
+    history: &History,
+) -> TrashOutcome {
+    let mut outcome = TrashOutcome::default();
+    for candidate in candidates {
+        match trasher.trash(&candidate.path) {
+            Ok(()) => {
+                if let Err(e) = history.record(&candidate, SystemTime::now()) {
+                    outcome
+                        .history_failed
+                        .push((candidate.clone(), e.to_string()));
+                }
+                outcome.trashed.push(candidate);
+            }
+            Err(TrashError::OtherDisk) => outcome.other_disk.push(candidate),
+            Err(TrashError::Failed(why)) => outcome.failed.push((candidate, why)),
+        }
+    }
+    outcome
+}

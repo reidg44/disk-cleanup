@@ -10,16 +10,31 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 /// Every key the config file accepts. Later slices add theirs here.
-const KNOWN_KEYS: &[&str] = &["roots", "excludes"];
+const KNOWN_KEYS: &[&str] = &["roots", "excludes", "dormant_days"];
+
+/// Days without changes before a project counts as dormant, by default.
+pub const DEFAULT_DORMANT_DAYS: u64 = 30;
 
 /// Settings read from the config file. Every key is optional.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// Scan roots (the `roots` key), replacing the home folder. `None` when
     /// the file sets none.
     pub scan_roots: Option<Vec<PathBuf>>,
     /// Excludes added on top of the built-in ones.
     pub excludes: Vec<PathBuf>,
+    /// Days a project must go without changes to count as dormant.
+    pub dormant_days: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            scan_roots: None,
+            excludes: Vec::new(),
+            dormant_days: DEFAULT_DORMANT_DAYS,
+        }
+    }
 }
 
 /// What [`Config::load`] does when the file doesn't exist.
@@ -61,11 +76,7 @@ impl std::error::Error for ConfigError {}
 /// absolute path, otherwise `~/.config/disk-cleanup/config.toml`.
 #[must_use]
 pub fn default_path(home: &Path, xdg_config_home: Option<&OsStr>) -> PathBuf {
-    let base = xdg_config_home
-        .map(Path::new)
-        .filter(|p| p.is_absolute())
-        .map_or_else(|| home.join(".config"), Path::to_path_buf);
-    base.join("disk-cleanup/config.toml")
+    crate::xdg::base_dir(home, xdg_config_home, ".config").join("disk-cleanup/config.toml")
 }
 
 impl Config {
@@ -117,10 +128,26 @@ impl Config {
             .map(|v| path_list("excludes", v, home))
             .transpose()?
             .unwrap_or_default();
+        let dormant_days = table
+            .get("dormant_days")
+            .map(|v| positive_integer("dormant_days", v))
+            .transpose()?
+            .unwrap_or(DEFAULT_DORMANT_DAYS);
         Ok(Self {
             scan_roots,
             excludes,
+            dormant_days,
         })
+    }
+}
+
+/// Reads `value` as a whole number of at least 1.
+fn positive_integer(key: &str, value: &Value) -> Result<u64, String> {
+    match value {
+        Value::Integer(n) if *n >= 1 => Ok(n.unsigned_abs()),
+        _ => Err(format!(
+            "`{key}` must be a whole number of at least 1, like {key} = 30"
+        )),
     }
 }
 
@@ -210,6 +237,23 @@ mod tests {
     }
 
     #[test]
+    fn dormant_days_defaults_to_30_and_must_be_positive() {
+        assert_eq!(parse("").unwrap().dormant_days, 30);
+        assert_eq!(parse("dormant_days = 7").unwrap().dormant_days, 7);
+        for bad in [
+            "dormant_days = 0",
+            "dormant_days = -3",
+            "dormant_days = \"7\"",
+        ] {
+            let err = parse(bad).unwrap_err();
+            assert!(
+                err.contains("`dormant_days` must be a whole number"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
     fn empty_roots_are_refused() {
         assert!(parse("roots = []").unwrap_err().contains("at least one"));
     }
@@ -218,7 +262,7 @@ mod tests {
     fn unknown_key_lists_the_known_ones() {
         let err = parse("dormant = 3").unwrap_err();
         assert!(
-            err.contains("`dormant`") && err.contains("`roots`, `excludes`"),
+            err.contains("`dormant`") && err.contains("`roots`, `excludes`, `dormant_days`"),
             "{err}"
         );
     }

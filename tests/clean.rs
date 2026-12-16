@@ -1,0 +1,255 @@
+//! Tests of `clean`: which candidates it picks, trashing through a fake Trash,
+//! history, and the CLI dry run. Every test works inside a temp dir; none uses
+//! the real Trash.
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use disk_cleanup::{
+    Excludes, History, TrashError, Trasher, plan, render_outcome, scan, trash_candidates,
+};
+use tempfile::TempDir;
+
+mod common;
+use common::{age_files, run, write_file};
+
+/// A Trash that moves paths into its own folder, and can be told to refuse
+/// some of them.
+struct FakeTrash {
+    dir: PathBuf,
+    other_disk: Vec<PathBuf>,
+    broken: Vec<PathBuf>,
+    asked: RefCell<Vec<PathBuf>>,
+}
+
+impl FakeTrash {
+    fn new(dir: PathBuf) -> Self {
+        fs::create_dir_all(&dir).unwrap();
+        Self {
+            dir,
+            other_disk: Vec::new(),
+            broken: Vec::new(),
+            asked: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+impl Trasher for FakeTrash {
+    fn trash(&self, path: &Path) -> Result<(), TrashError> {
+        self.asked.borrow_mut().push(path.to_path_buf());
+        if self.other_disk.iter().any(|p| p == path) {
+            return Err(TrashError::OtherDisk);
+        }
+        if self.broken.iter().any(|p| p == path) {
+            return Err(TrashError::Failed("permission denied".into()));
+        }
+        let n = fs::read_dir(&self.dir).unwrap().count();
+        fs::rename(path, self.dir.join(n.to_string()))
+            .map_err(|e| TrashError::Failed(e.to_string()))
+    }
+}
+
+/// A canonical temp home holding a dormant project (`old`, 40 days) and an
+/// active one (`new`, 2 days), each with a build artifact.
+fn sample_home() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    write_file(&home.join("old/Cargo.toml"), 10);
+    write_file(&home.join("old/target/a"), 5_000);
+    age_files(&home.join("old"), 40);
+    write_file(&home.join("new/package.json"), 10);
+    write_file(&home.join("new/node_modules/b"), 7_000);
+    age_files(&home.join("new"), 2);
+    (dir, home)
+}
+
+fn excludes(home: &Path) -> Excludes {
+    Excludes::builtin(home)
+}
+
+fn thirty_days_ago() -> SystemTime {
+    SystemTime::now() - Duration::from_hours(24 * 30)
+}
+
+#[test]
+fn only_build_artifacts_of_dormant_projects_are_picked() {
+    let (_dir, home) = sample_home();
+    let plan = plan(
+        scan(&home, &excludes(&home)),
+        &excludes(&home),
+        thirty_days_ago(),
+    );
+    let picked: Vec<&Path> = plan.to_trash.iter().map(|c| c.path.as_path()).collect();
+    assert_eq!(picked, vec![home.join("old/target")]);
+    assert_eq!(plan.left_out, 1);
+}
+
+#[test]
+fn trashing_moves_candidates_and_records_history() {
+    let (_dir, home) = sample_home();
+    let plan = plan(
+        scan(&home, &excludes(&home)),
+        &excludes(&home),
+        thirty_days_ago(),
+    );
+    let trash = FakeTrash::new(home.join("fake-trash"));
+    let history = History::new(home.join("state/history.jsonl"));
+
+    let outcome = trash_candidates(plan.to_trash, &trash, &history);
+
+    assert_eq!(outcome.trashed.len(), 1);
+    assert!(!home.join("old/target").exists());
+    assert!(trash.dir.join("0/a").exists(), "moved, not deleted");
+    assert!(home.join("new/node_modules/b").exists());
+    let text = fs::read_to_string(history.file()).unwrap();
+    let line: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+    assert_eq!(line["path"], home.join("old/target").display().to_string());
+    assert_eq!(line["clutter_kind"], "build_artifact");
+    assert!(line["reclaimable_size"].as_u64().unwrap() >= 5_000);
+    assert!(line["time"].as_str().unwrap().ends_with('Z'));
+}
+
+#[test]
+fn a_failure_or_other_disk_skips_that_candidate_only() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    for name in ["a", "b", "c"] {
+        write_file(&home.join(name).join("Cargo.toml"), 10);
+        write_file(&home.join(name).join("target/x"), 10);
+    }
+    age_files(&home, 40);
+    let plan = plan(
+        scan(&home, &excludes(&home)),
+        &excludes(&home),
+        thirty_days_ago(),
+    );
+    assert_eq!(plan.to_trash.len(), 3);
+    let mut trash = FakeTrash::new(dir.path().join("fake-trash"));
+    trash.other_disk.push(home.join("a/target"));
+    trash.broken.push(home.join("b/target"));
+    let history = History::new(home.join("state/history.jsonl"));
+
+    let outcome = trash_candidates(plan.to_trash, &trash, &history);
+
+    assert_eq!(trash.asked.borrow().len(), 3, "every candidate was tried");
+    assert_eq!(outcome.trashed.len(), 1);
+    assert!(!home.join("c/target").exists());
+    assert!(home.join("a/target").exists() && home.join("b/target").exists());
+    assert!(outcome.had_errors());
+    let text = render_outcome(&outcome);
+    assert!(
+        text.contains(&format!(
+            "Can't trash (other disk): {}",
+            home.join("a/target").display()
+        )),
+        "{text}"
+    );
+    assert!(text.contains("permission denied"), "{text}");
+    assert_eq!(
+        fs::read_to_string(history.file()).unwrap().lines().count(),
+        1
+    );
+}
+
+#[test]
+fn summary_ends_with_empty_the_trash() {
+    let (_dir, home) = sample_home();
+    let plan = plan(
+        scan(&home, &excludes(&home)),
+        &excludes(&home),
+        thirty_days_ago(),
+    );
+    let trash = FakeTrash::new(home.join("fake-trash"));
+    let history = History::new(home.join("state/history.jsonl"));
+    let text = render_outcome(&trash_candidates(plan.to_trash, &trash, &history));
+    let last = text.lines().last().unwrap();
+    // "Trashed 1 candidate, <size> reclaimable. Empty the Trash to free <size>."
+    let size = last
+        .strip_prefix("Trashed 1 candidate, ")
+        .and_then(|rest| rest.split(" reclaimable.").next())
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(size.ends_with(" kB"), "{text}");
+    assert!(
+        last.ends_with(&format!("Empty the Trash to free {size}.")),
+        "{text}"
+    );
+}
+
+#[test]
+fn clean_without_trash_is_a_dry_run() {
+    let (_dir, home) = sample_home();
+    let out = run(&home, &["clean"], &[]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains(&home.join("old/target").display().to_string()),
+        "{text}"
+    );
+    assert!(!text.contains("node_modules"), "{text}");
+    assert!(text.contains("Dry run: would trash 1 candidate"), "{text}");
+    assert!(text.contains("Nothing was changed"), "{text}");
+    assert!(
+        text.contains("Left out 1 build artifact in projects changed in the last 30 days"),
+        "{text}"
+    );
+    assert!(home.join("old/target/a").exists());
+    assert!(
+        !home.join(".local/state").exists(),
+        "no history on a dry run"
+    );
+}
+
+#[test]
+fn dormant_days_in_the_config_changes_the_cutoff() {
+    let (_dir, home) = sample_home();
+    write_file(&home.join(".config/disk-cleanup/config.toml"), 0);
+    fs::write(
+        home.join(".config/disk-cleanup/config.toml"),
+        "dormant_days = 1\n",
+    )
+    .unwrap();
+    let out = run(&home, &["clean"], &[]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("Dry run: would trash 2 candidates"), "{text}");
+}
+
+#[test]
+fn there_is_no_permanent_delete_flag() {
+    let (_dir, home) = sample_home();
+    let help = String::from_utf8(run(&home, &["clean", "--help"], &[]).stdout).unwrap();
+    for flag in ["--delete", "--force", "--permanent", "--rm"] {
+        assert!(!help.contains(flag), "{help}");
+    }
+    assert!(!run(&home, &["clean", "--delete"], &[]).status.success());
+}
+
+/// ADR 0002: the tool never deletes permanently. Guard the source so no
+/// `remove_*` call sneaks in. The one exception removes the tool's own
+/// `.trashinfo` file after a failed move, marked `// trashinfo cleanup`.
+#[test]
+fn no_source_file_deletes_permanently() {
+    let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            for (n, line) in text.lines().enumerate() {
+                let banned = ["remove_file", "remove_dir", "unlink"]
+                    .iter()
+                    .any(|b| line.contains(b));
+                assert!(
+                    !banned || line.ends_with("// trashinfo cleanup"),
+                    "{}:{}: only moving to the Trash is allowed (ADR 0002)",
+                    path.display(),
+                    n + 1
+                );
+            }
+        }
+    }
+}

@@ -50,8 +50,13 @@ impl ScanReport {
     /// Sum of every candidate's reclaimable size.
     #[must_use]
     pub fn total_reclaimable_size(&self) -> u64 {
-        self.candidates.iter().map(|c| c.reclaimable_size).sum()
+        total_reclaimable_size(&self.candidates)
     }
+}
+
+/// Sum of the reclaimable sizes of `candidates`.
+pub(crate) fn total_reclaimable_size(candidates: &[Candidate]) -> u64 {
+    candidates.iter().map(|c| c.reclaimable_size).sum()
 }
 
 /// Build-artifact folder names and the markers that make them count. Any one
@@ -77,7 +82,7 @@ const BUILD_ARTIFACTS: &[(&str, &[&str])] = &[
 ];
 
 /// Whether `dir` is a build artifact: its marker sits beside it.
-fn is_build_artifact(dir: &Path) -> bool {
+pub(crate) fn is_build_artifact(dir: &Path) -> bool {
     let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
         return false;
     };

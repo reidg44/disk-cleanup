@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+humantime = "2.4.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
@@ -18,6 +19,10 @@ missing_docs = "warn"
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# macOS only: Linux uses our own rename-only XDG Trash move (src/trash.rs).
+trash = { version = "5.4.2", default-features = false }
 
 [dev-dependencies]
 tempfile = "3.27.0"
