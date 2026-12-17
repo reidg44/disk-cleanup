@@ -8,7 +8,7 @@ artifacts, clutter). It deletes user files, so safety comes first.
 ## Commands
 
 - `just build` / `just release`: build
-- `just run -- <args>`: run
+- `just run <args>`: run (no `--`: the recipe adds it)
 - `just test`: tests
 - `just lint`: `cargo fmt --check` + `cargo clippy --all-targets -D warnings`
 - `just check`: lint + test (run before reporting done)

@@ -221,7 +221,7 @@ An invalid file stops the run with a message naming the file and the bad key.
 | -------------- | ------------------------------------ |
 | `just build`   | Debug build                          |
 | `just release` | Optimized build                      |
-| `just run`     | Run the app (`just run -- --help`)   |
+| `just run`     | Run the app (`just run --help`)      |
 | `just test`    | Run tests                            |
 | `just lint`    | `cargo fmt --check` + clippy         |
 | `just fmt`     | Format the code                      |

@@ -10,7 +10,7 @@ build:
 release:
     cargo build --release
 
-# Run the app (pass args after: just run -- --help)
+# Run the app (args go straight through: just run scan, just run --help)
 run *ARGS:
     cargo run -- {{ARGS}}
 
