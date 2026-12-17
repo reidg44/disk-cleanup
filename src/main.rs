@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
     Candidate, Config, Excludes, History, HistoryEntry, IfMissing, Os, PERMISSION_NOTICE, Picker,
-    RunningProcesses, ScanReport, StopOnCtrlC, SystemTrash, TerminalProgress, Which,
+    RunningProcesses, ScanReport, StopOnCtrlC, SystemTrash, TerminalProgress, Which, add_exclude,
     app_cache_root, app_caches_in, default_config_path, default_history_path, find_app_caches,
     find_tool_caches, find_unopened_downloads, free_after_trash_line, free_space_line, hidden_note,
     hide_small_app_caches, home_trash_items, known_tool_caches, notice_marker, notice_once,
@@ -207,7 +207,10 @@ fn pick_and_restore(entries: &[HistoryEntry], trash_items: &Path) -> Result<Exit
         println!("Nothing to restore.");
         return Ok(ExitCode::SUCCESS);
     }
-    let Some(chosen) = disk_cleanup::tui::run(picker).map_err(|e| e.to_string())? else {
+    // `x` (exclude) is only for `clean`'s picker.
+    let no_exclude = |_: &Path| Err("restore can't exclude".to_owned());
+    let Some(chosen) = disk_cleanup::tui::run(picker, &no_exclude).map_err(|e| e.to_string())?
+    else {
         println!("Nothing was restored.");
         return Ok(ExitCode::SUCCESS);
     };
@@ -283,7 +286,9 @@ fn pick_and_trash(setup: &Setup, picker: Picker) -> Result<ExitCode, String> {
     }
     // The full-screen picker restores the terminal before it returns, so
     // trashing prints its report as usual.
-    let chosen = disk_cleanup::tui::run(picker).map_err(|e| e.to_string())?;
+    let exclude =
+        |path: &Path| add_exclude(&setup.config_file, &setup.home, path).map_err(|e| e.to_string());
+    let chosen = disk_cleanup::tui::run(picker, &exclude).map_err(|e| e.to_string())?;
     if let Some(candidates) = chosen {
         Ok(trash_and_report(setup, candidates))
     } else {

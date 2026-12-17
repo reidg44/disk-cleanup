@@ -25,7 +25,8 @@ artifacts, clutter). It deletes user files, so safety comes first.
 
 - `src/scan.rs` walks the scan roots (`walk_tree`, shared with
   `src/large_file.rs`, which finds large files and unopened downloads); `src/exclude.rs` holds excludes;
-  `src/config.rs` reads `config.toml` (add new keys to `KNOWN_KEYS`);
+  `src/config.rs` reads `config.toml` (add new keys to `KNOWN_KEYS`) and
+  writes it only through `add_exclude` (`toml_edit`, keeps comments);
   `src/plan.rs` picks what `clean --trash` trashes (`src/dormant.rs` decides
   dormant projects); `src/picker.rs` is the picker's state (for `clean`, and for `restore`
 via `Picker::for_restore`: groups are clutter kinds or runs, and a locked

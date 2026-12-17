@@ -29,7 +29,9 @@ pub use app_cache::{
     DEFAULT_APP_CACHE_MIN, find as find_app_caches, hide_small as hide_small_app_caches,
     in_folder as app_caches_in, root as app_cache_root,
 };
-pub use config::{Config, ConfigError, IfMissing, default_path as default_config_path};
+pub use config::{
+    Config, ConfigError, IfMissing, add_exclude, default_path as default_config_path,
+};
 pub use exclude::Excludes;
 pub use history::{History, HistoryEntry, default_path as default_history_path};
 pub use interrupt::StopOnCtrlC;

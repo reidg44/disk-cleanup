@@ -4,9 +4,9 @@
 
 v1 (#1), the full-screen picker (map #15), the silent picker trash (#26),
 the Go, pnpm, yarn, and Xcode DerivedData tool caches (#27), six more
-build artifact folders (#28), the free-space lines (#29), and the restore
-picker (#30) are done. Next: #31 (keep a candidate out of every scan from
-the picker); #32 and #33 are ready after it.
+build artifact folders (#28), the free-space lines (#29), the restore
+picker (#30), and `x` to exclude a row from the picker (#31) are done.
+Next: #32 (measure where the scan's time goes), then #33.
 
 ## Where things stand
 
@@ -59,6 +59,13 @@ the picker); #32 and #33 are ready after it.
 - v1 plan: parent issue #1.
 
 ## Notes for the next slices
+
+- `x` in `clean`'s picker (#31): `Screen` opens the exclude prompt and
+  returns `Outcome::Exclude(path)`; `tui::event_loop` calls the `exclude`
+  callback `main` passes (`config::add_exclude` on the run's config file)
+  and reports back with `Screen::excluded`. The picker's message is a
+  `String` now, so errors can say why. A message longer than the window is
+  cut at its edge.
 
 - The restore picker (#30): `restore` with no args in a terminal runs
   `pick_and_restore` (`src/main.rs`). `restore::restorable` classifies each

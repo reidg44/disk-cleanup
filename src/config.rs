@@ -94,6 +94,7 @@ pub struct ConfigError {
 #[derive(Debug)]
 enum Problem {
     Read(io::Error),
+    Write(io::Error),
     Invalid(String),
 }
 
@@ -102,6 +103,7 @@ impl fmt::Display for ConfigError {
         let file = self.file.display();
         match &self.problem {
             Problem::Read(e) => write!(f, "can't read config file {file}: {e}"),
+            Problem::Write(e) => write!(f, "can't write config file {file}: {e}"),
             Problem::Invalid(why) => write!(f, "invalid config file {file}: {why}"),
         }
     }
@@ -115,6 +117,58 @@ impl std::error::Error for ConfigError {}
 #[must_use]
 pub fn default_path(home: &Path, xdg_config_home: Option<&OsStr>) -> PathBuf {
     crate::xdg::base_dir(home, xdg_config_home, ".config").join("disk-cleanup/config.toml")
+}
+
+/// Adds `path` to `excludes` in the config file at `file`, so every later
+/// scan skips it. Keeps the file's other keys and its comments. Creates the
+/// key, or the file and its folder, when missing. A path under `home` is
+/// written as `~/...`. A path already listed changes nothing.
+///
+/// # Errors
+///
+/// When the file can't be read or written, or isn't a valid config (then it
+/// is left as it was).
+pub fn add_exclude(file: &Path, home: &Path, path: &Path) -> Result<(), ConfigError> {
+    let error = |problem| ConfigError {
+        file: file.to_path_buf(),
+        problem,
+    };
+    let text = match fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(error(Problem::Read(e))),
+    };
+    // The file must be a valid config before and after the change.
+    Config::parse(&text, home).map_err(|why| error(Problem::Invalid(why)))?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
+        error(Problem::Invalid(e.to_string().trim().to_owned()))
+    })?;
+    let entry = match path.strip_prefix(home) {
+        Ok(rest) if !rest.as_os_str().is_empty() => format!("~/{}", rest.display()),
+        _ => path.display().to_string(),
+    };
+    let item = doc
+        .entry("excludes")
+        .or_insert_with(|| toml_edit::value(toml_edit::Array::new()));
+    let Some(list) = item.as_array_mut() else {
+        return Err(error(Problem::Invalid(
+            "`excludes` must be a list of paths".to_owned(),
+        )));
+    };
+    let listed = list
+        .iter()
+        .filter_map(toml_edit::Value::as_str)
+        .any(|raw| expand_path(raw, home).as_deref() == Some(path));
+    if listed {
+        return Ok(());
+    }
+    list.push(entry);
+    let new_text = doc.to_string();
+    Config::parse(&new_text, home).map_err(|why| error(Problem::Invalid(why)))?;
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir).map_err(|e| error(Problem::Write(e)))?;
+    }
+    fs::write(file, new_text).map_err(|e| error(Problem::Write(e)))
 }
 
 impl Config {
@@ -338,6 +392,82 @@ mod tests {
 
     fn parse(text: &str) -> Result<Config, String> {
         Config::parse(text, Path::new(HOME))
+    }
+
+    // Adding an exclude from the picker (#31).
+
+    /// A temp home and its config file path (not created).
+    fn temp_config() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let home = dir.path().to_path_buf();
+        let file = home.join(".config/disk-cleanup/config.toml");
+        (dir, home, file)
+    }
+
+    #[test]
+    fn add_exclude_creates_the_file_with_just_that_exclude() {
+        let (_dir, home, file) = temp_config();
+        add_exclude(&file, &home, &home.join("p/target")).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "excludes = [\"~/p/target\"]\n"
+        );
+        let config = Config::load(&file, &home, IfMissing::Fail).unwrap();
+        assert_eq!(config.excludes, vec![home.join("p/target")]);
+    }
+
+    #[test]
+    fn add_exclude_keeps_comments_and_other_keys() {
+        let (_dir, home, file) = temp_config();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let before =
+            "# my settings\ndormant_days = 10 # ten\nexcludes = [\n  \"~/a\", # keep a\n]\n";
+        fs::write(&file, before).unwrap();
+        add_exclude(&file, &home, Path::new("/data/b")).unwrap();
+        let after = fs::read_to_string(&file).unwrap();
+        for kept in ["# my settings", "dormant_days = 10 # ten", "# keep a"] {
+            assert!(after.contains(kept), "{kept}: {after}");
+        }
+        let config = Config::load(&file, &home, IfMissing::Fail).unwrap();
+        assert_eq!(
+            config.excludes,
+            vec![home.join("a"), PathBuf::from("/data/b")]
+        );
+        assert_eq!(config.dormant_days, 10);
+    }
+
+    #[test]
+    fn add_exclude_adds_the_key_and_skips_a_path_already_listed() {
+        let (_dir, home, file) = temp_config();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "dormant_days = 5\n").unwrap();
+        add_exclude(&file, &home, &home.join("x")).unwrap();
+        add_exclude(&file, &home, &home.join("x")).unwrap();
+        let config = Config::load(&file, &home, IfMissing::Fail).unwrap();
+        assert_eq!(config.excludes, vec![home.join("x")]);
+        assert_eq!(config.dormant_days, 5);
+    }
+
+    #[test]
+    fn add_exclude_changes_nothing_when_it_cant() {
+        let (_dir, home, file) = temp_config();
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for bad in ["excludes = \"~/x\"\n", "not toml = = 1\n", "mystery = 1\n"] {
+            fs::write(&file, bad).unwrap();
+            assert!(add_exclude(&file, &home, &home.join("y")).is_err(), "{bad}");
+            assert_eq!(fs::read_to_string(&file).unwrap(), bad);
+        }
+        // A file that can't be written.
+        fs::write(&file, "").unwrap();
+        let read_only = |mode| {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        read_only(0o444);
+        let err = add_exclude(&file, &home, &home.join("y")).unwrap_err();
+        read_only(0o644);
+        assert!(err.to_string().contains("can't write config file"), "{err}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "");
     }
 
     #[test]

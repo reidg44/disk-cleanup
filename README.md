@@ -56,6 +56,7 @@ cursor and why it is or isn't pre-ticked.
 | `/` | filter by path (Enter keeps it, Esc clears it) |
 | Enter | open the confirm dialog ("Trash N candidates" or, in `restore`, "Restore N candidates") |
 | `q`, Esc, Ctrl-C | quit, trashing nothing |
+| `x` | in `clean`: keep the row out of every scan, after a y/N prompt (adds its path to `excludes`) |
 | `h` | help: what each color means, and the keys (any key closes it) |
 
 App caches, large files, and Xcode's DerivedData are never pre-ticked and `a` skips them: tick
@@ -151,6 +152,10 @@ app_caches = [                 # extra app caches: the folder and its owner's ap
 ```
 
 A tool cache or app cache under one of your `excludes` is skipped.
+
+`x` in `clean`'s picker adds the row's path to `excludes` (creating the key,
+or the file, if needed) and keeps the file's other keys and comments. To
+undo it, delete that path's line from `excludes`.
 
 `--root` overrides `roots` for one run. `--config <path>` reads another file.
 An invalid file stops the run with a message naming the file and the bad key.

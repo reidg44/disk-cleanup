@@ -119,7 +119,7 @@ pub struct Picker {
     /// Whether keys are typing into the filter.
     typing_filter: bool,
     /// Shown until the next key.
-    message: Option<&'static str>,
+    message: Option<String>,
 }
 
 /// A key the full-screen picker reacts to. The terminal layer turns its own
@@ -312,7 +312,7 @@ impl Picker {
             }
             Key::Esc | Key::Char('q') => return Action::Quit,
             Key::Enter if self.ticked_count() > 0 => return Action::Confirm,
-            Key::Enter => self.message = Some(NOTHING_TICKED_MESSAGE),
+            Key::Enter => self.message = Some(NOTHING_TICKED_MESSAGE.to_owned()),
             Key::Char(_) | Key::Backspace | Key::CtrlC => {}
         }
         Action::Continue
@@ -366,7 +366,7 @@ impl Picker {
             None => {}
             Some(Entry::Row(i)) => {
                 if let Err(Refusal::Locked(lock)) = self.toggle(i + 1) {
-                    self.message = Some(lock.message);
+                    self.message = Some(lock.message.to_owned());
                 }
             }
             Some(Entry::Header(group)) => {
@@ -382,7 +382,7 @@ impl Picker {
                     self.message = shown
                         .first()
                         .and_then(|&i| self.rows[i].lock)
-                        .map(|lock| lock.message);
+                        .map(|lock| lock.message.to_owned());
                     return;
                 }
                 let tick = !members.iter().all(|&i| self.rows[i].ticked);
@@ -441,8 +441,30 @@ impl Picker {
 
     /// The message to show until the next key, if any.
     #[must_use]
-    pub fn message(&self) -> Option<&'static str> {
-        self.message
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    /// Shows `message` until the next key.
+    pub fn set_message(&mut self, message: String) {
+        self.message = Some(message);
+    }
+
+    /// Takes the row for `path` out of the picker, with its tick, keeping
+    /// the cursor on the list. Nothing happens when no row has that path.
+    pub fn remove(&mut self, path: &std::path::Path) {
+        self.rows.retain(|r| r.candidate.path != path);
+        self.clamp_cursor();
+    }
+
+    /// The row under the cursor, when the cursor is on a row (not a group
+    /// header).
+    #[must_use]
+    pub fn cursor_row(&self) -> Option<&Row> {
+        match self.visible().get(self.cursor)? {
+            Entry::Row(i) => self.rows.get(*i),
+            Entry::Header(_) => None,
+        }
     }
 
     /// The path filter, empty when there is none.

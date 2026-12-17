@@ -11,6 +11,7 @@
 //! (ADR 0001). Every other way out trashes nothing.
 
 use std::io;
+use std::path::{Path, PathBuf};
 
 use ratatui::DefaultTerminal;
 use ratatui::Frame;
@@ -32,6 +33,9 @@ pub const MIN_HEIGHT: u16 = 10;
 
 /// Width of the confirm dialog, border included.
 const DIALOG_WIDTH: u16 = 44;
+
+/// Width of the exclude prompt, border included: fits [`MIN_WIDTH`].
+const EXCLUDE_WIDTH: u16 = 58;
 
 /// Width of the help screen, border included: fits [`MIN_WIDTH`].
 const HELP_WIDTH: u16 = 58;
@@ -69,6 +73,10 @@ pub enum Outcome {
     /// The user answered `y` in the confirm dialog: trash (or restore)
     /// these.
     Chosen(Vec<Candidate>),
+    /// The user answered `y` to "Exclude <path> from every scan?": add the
+    /// path to the config's excludes, then tell the screen how it went
+    /// ([`Screen::excluded`]).
+    Exclude(PathBuf),
     /// Leave without trashing or restoring anything.
     Quit,
 }
@@ -80,6 +88,8 @@ pub struct Screen {
     picker: Picker,
     confirming: bool,
     helping: bool,
+    /// The path the exclude prompt asks about, while it is open.
+    excluding: Option<PathBuf>,
 }
 
 impl Screen {
@@ -90,6 +100,28 @@ impl Screen {
             picker,
             confirming: false,
             helping: false,
+            excluding: None,
+        }
+    }
+
+    /// The path the exclude prompt asks about, while it is open.
+    #[must_use]
+    pub fn excluding(&self) -> Option<&Path> {
+        self.excluding.as_deref()
+    }
+
+    /// How adding `path` to the excludes went: on success its row leaves
+    /// the picker (with its tick); either way a message says what happened.
+    pub fn excluded(&mut self, path: &Path, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.picker.remove(path);
+                self.picker
+                    .set_message(format!("Excluded {} from every scan.", path.display()));
+            }
+            Err(why) => self
+                .picker
+                .set_message(format!("Couldn't exclude it: {why}")),
         }
     }
 
@@ -114,7 +146,9 @@ impl Screen {
     /// Reacts to one key. On a screen smaller than [`MIN_WIDTH`] x
     /// [`MIN_HEIGHT`] (`too_small`), only `q` and Ctrl-C act. In the confirm
     /// dialog only `y` trashes; `n`, Esc and Enter go back to the picker with
-    /// the ticks kept, and `q` and Ctrl-C quit. `h` opens the help screen
+    /// the ticks kept, and `q` and Ctrl-C quit. In `clean`, `x` on a row
+    /// opens the exclude prompt, where only `y` excludes, Ctrl-C quits, and
+    /// any other key cancels. `h` opens the help screen
     /// (unless a filter is being typed, where it is part of the filter); any
     /// key but Ctrl-C then only closes it, and Ctrl-C quits.
     pub fn handle(&mut self, key: Key, too_small: bool) -> Outcome {
@@ -131,6 +165,13 @@ impl Screen {
             self.helping = false;
             return Outcome::Continue;
         }
+        if let Some(path) = self.excluding.take() {
+            return match key {
+                Key::Char('y' | 'Y') => Outcome::Exclude(path),
+                Key::CtrlC => Outcome::Quit,
+                _ => Outcome::Continue,
+            };
+        }
         if self.confirming {
             match key {
                 Key::Char('y' | 'Y') => return Outcome::Chosen(self.picker.ticked()),
@@ -142,6 +183,13 @@ impl Screen {
         }
         if key == Key::Char('h') && !self.picker.is_typing_filter() {
             self.helping = true;
+            return Outcome::Continue;
+        }
+        if key == Key::Char('x')
+            && !self.picker.is_typing_filter()
+            && self.picker.purpose() == Purpose::Trash
+        {
+            self.excluding = self.picker.cursor_row().map(|r| r.candidate.path.clone());
             return Outcome::Continue;
         }
         match self.picker.handle(key) {
@@ -163,7 +211,8 @@ pub fn too_small(width: u16, height: u16) -> bool {
 
 /// Runs the full-screen picker in the terminal until the user confirms or
 /// quits. Returns the candidates to trash (or, for `restore`, to put back)
-/// only when the user answers `y`.
+/// only when the user answers `y`. `exclude` adds a path to the config's
+/// excludes when the user confirms the exclude prompt.
 ///
 /// The terminal is restored before this returns, on every path, and on a
 /// panic too (`ratatui::try_init` installs a hook), so whatever runs next
@@ -171,9 +220,12 @@ pub fn too_small(width: u16, height: u16) -> bool {
 ///
 /// # Errors
 /// When the terminal can't be set up, drawn, or read.
-pub fn run(picker: Picker) -> io::Result<Option<Vec<Candidate>>> {
+pub fn run(
+    picker: Picker,
+    exclude: &dyn Fn(&Path) -> Result<(), String>,
+) -> io::Result<Option<Vec<Candidate>>> {
     let mut terminal = ratatui::try_init()?;
-    let result = event_loop(&mut terminal, Screen::new(picker));
+    let result = event_loop(&mut terminal, Screen::new(picker), exclude);
     ratatui::restore();
     result
 }
@@ -183,6 +235,7 @@ pub fn run(picker: Picker) -> io::Result<Option<Vec<Candidate>>> {
 fn event_loop(
     terminal: &mut DefaultTerminal,
     mut screen: Screen,
+    exclude: &dyn Fn(&Path) -> Result<(), String>,
 ) -> io::Result<Option<Vec<Candidate>>> {
     loop {
         terminal.draw(|frame| draw(frame, &screen))?;
@@ -196,6 +249,10 @@ fn event_loop(
         match screen.handle(key, too_small(size.width, size.height)) {
             Outcome::Continue => {}
             Outcome::Chosen(chosen) => return Ok(Some(chosen)),
+            Outcome::Exclude(path) => {
+                let result = exclude(&path);
+                screen.excluded(&path, result);
+            }
             Outcome::Quit => return Ok(None),
         }
     }
@@ -223,6 +280,9 @@ pub fn draw(frame: &mut Frame, screen: &Screen) {
     frame.render_widget(hint_line(picker, hints.width), hints);
     if screen.confirming {
         draw_dialog(frame, picker, area);
+    }
+    if let Some(path) = &screen.excluding {
+        draw_exclude(frame, path, area);
     }
     if screen.helping {
         draw_help(frame, area, picker.purpose());
@@ -537,7 +597,7 @@ fn reason(row: &Row) -> &'static str {
 /// typed.
 fn hint_line(picker: &Picker, width: u16) -> Line<'static> {
     if let Some(message) = picker.message() {
-        return Line::from(message).yellow();
+        return Line::from(message.to_owned()).yellow();
     }
     if picker.is_typing_filter() {
         return Line::from(vec![
@@ -667,6 +727,41 @@ fn draw_dialog(frame: &mut Frame, picker: &Picker, area: Rect) {
     );
 }
 
+/// The exclude prompt, centered over the picker: the path, cut from the
+/// front to fit, and the keys.
+fn draw_exclude(frame: &mut Frame, path: &Path, area: Rect) {
+    let width = EXCLUDE_WIDTH.min(area.width);
+    let inner = usize::from(width.saturating_sub(2));
+    let lines = vec![
+        Line::from("Exclude from every scan?").bold(),
+        Line::from(fit(&path.display().to_string(), inner)),
+        Line::from("It goes in `excludes` in the config file.").dim(),
+        Line::from(""),
+        Line::from(vec![
+            Span::raw("y").bold(),
+            Span::raw(" exclude   any other key cancels   [y/N]"),
+        ]),
+    ];
+    let height = u16::try_from(lines.len() + 2)
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let rect = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, rect);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_style(Style::new().yellow())
+                .title(Line::from(" Exclude ").bold()),
+        ),
+        rect,
+    );
+}
+
 /// The help screen, centered over the picker: what each color means, each
 /// shown in the color the picker draws it in, then the keys. Any key closes
 /// it.
@@ -698,7 +793,6 @@ fn draw_help(frame: &mut Frame, area: Rect, purpose: Purpose) {
 fn help_lines(purpose: Purpose) -> Vec<Line<'static>> {
     let restoring = purpose == Purpose::Restore;
     let words = |s: &'static str| Span::raw(s);
-    let key = |s: &'static str| Span::raw(s).cyan().bold();
     let mut kinds = vec![words(" ")];
     for kind in [
         ClutterKind::BuildArtifact,
@@ -710,7 +804,7 @@ fn help_lines(purpose: Purpose) -> Vec<Line<'static>> {
         kinds.push(Span::raw(group_name(kind)).fg(kind_color(kind)).bold());
         kinds.push(words(" "));
     }
-    vec![
+    let mut lines = vec![
         Line::from(" What the colors mean").bold(),
         Line::from(kinds),
         Line::from(vec![
@@ -758,6 +852,18 @@ fn help_lines(purpose: Purpose) -> Vec<Line<'static>> {
         ]),
         Line::from(""),
         Line::from(" Keys").bold(),
+    ];
+    lines.extend(help_keys(restoring));
+    lines.push(Line::from(""));
+    lines.push(Line::from(" Any key closes this.").dim());
+    lines
+}
+
+/// The help screen's key lines; `x` only for `clean`.
+fn help_keys(restoring: bool) -> Vec<Line<'static>> {
+    let words = |s: &'static str| Span::raw(s);
+    let key = |s: &'static str| Span::raw(s).cyan().bold();
+    let mut lines = vec![
         Line::from(vec![
             words("  "),
             key("↑↓"),
@@ -786,9 +892,15 @@ fn help_lines(purpose: Purpose) -> Vec<Line<'static>> {
             key("h"),
             words(" this help"),
         ]),
-        Line::from(""),
-        Line::from(" Any key closes this.").dim(),
-    ]
+    ];
+    if !restoring {
+        lines.push(Line::from(vec![
+            words("  "),
+            key("x"),
+            words(" keep the row out of every scan (adds it to excludes)"),
+        ]));
+    }
+    lines
 }
 
 /// A group's name in the picker: short, so a header has room for its
@@ -1353,6 +1465,98 @@ mod tests {
         insta::assert_snapshot!("restore_80x24_dialog", render(&dialog, 80, 24).backend());
         let help = restore_screen(&[Key::Char('h')]);
         insta::assert_snapshot!("restore_64x18_help", render(&help, 64, 18).backend());
+    }
+
+    // Excluding a row from the picker (#31).
+
+    #[test]
+    fn x_on_a_row_asks_and_y_excludes_its_path() {
+        // The cursor on /old/target, a ticked row.
+        let mut screen = screen_after(&[Key::Down]);
+        let path = screen.picker().cursor_row().unwrap().candidate.path.clone();
+        let ticked = screen.picker().ticked_count();
+        assert_eq!(screen.handle(Key::Char('x'), false), Outcome::Continue);
+        assert_eq!(screen.excluding(), Some(path.as_path()));
+        assert_eq!(
+            screen.handle(Key::Char('y'), false),
+            Outcome::Exclude(path.clone())
+        );
+        assert_eq!(screen.excluding(), None);
+        screen.excluded(&path, Ok(()));
+        assert!(
+            screen
+                .picker()
+                .rows()
+                .iter()
+                .all(|r| r.candidate.path != path)
+        );
+        assert_eq!(
+            screen.picker().ticked_count(),
+            ticked - 1,
+            "its tick goes too"
+        );
+        assert!(screen.picker().message().unwrap().starts_with("Excluded "));
+    }
+
+    #[test]
+    fn x_on_a_header_does_nothing_and_other_keys_cancel() {
+        let mut header = screen_after(&[]);
+        assert_eq!(header.handle(Key::Char('x'), false), Outcome::Continue);
+        assert_eq!(header.excluding(), None);
+        for key in [
+            Key::Char('n'),
+            Key::Esc,
+            Key::Enter,
+            Key::Space,
+            Key::Char('q'),
+        ] {
+            let mut screen = screen_after(&[Key::Down, Key::Char('x')]);
+            let rows = screen.picker().rows().len();
+            assert_eq!(screen.handle(key, false), Outcome::Continue, "{key:?}");
+            assert_eq!(screen.excluding(), None, "{key:?}");
+            assert_eq!(screen.picker().rows().len(), rows, "{key:?}");
+        }
+        let mut screen = screen_after(&[Key::Down, Key::Char('x')]);
+        assert_eq!(screen.handle(Key::CtrlC, false), Outcome::Quit);
+    }
+
+    #[test]
+    fn a_failed_exclude_keeps_the_row_and_says_why() {
+        let mut screen = screen_after(&[Key::Down, Key::Char('x')]);
+        let Outcome::Exclude(path) = screen.handle(Key::Char('y'), false) else {
+            panic!("y excludes");
+        };
+        let rows = screen.picker().rows().len();
+        screen.excluded(&path, Err("can't write config file /c: denied".to_owned()));
+        assert_eq!(screen.picker().rows().len(), rows);
+        assert_eq!(
+            screen.picker().message(),
+            Some("Couldn't exclude it: can't write config file /c: denied")
+        );
+    }
+
+    #[test]
+    fn x_does_nothing_in_restore_or_while_typing_a_filter() {
+        let mut restore = restore_screen(&[Key::Down]);
+        restore.handle(Key::Char('x'), false);
+        assert_eq!(restore.excluding(), None);
+        let mut typing = screen_after(&[Key::Down, Key::Char('/')]);
+        typing.handle(Key::Char('x'), false);
+        assert_eq!(typing.excluding(), None);
+        assert_eq!(typing.picker().filter(), "x");
+    }
+
+    #[test]
+    fn exclude_snapshots() {
+        let prompt = screen_after(&[Key::Down, Key::Char('x')]);
+        insta::assert_snapshot!("80x24_exclude", render(&prompt, 80, 24).backend());
+        insta::assert_snapshot!("64x18_exclude", render(&prompt, 64, 18).backend());
+        let mut failed = screen_after(&[Key::Down, Key::Char('x')]);
+        let Outcome::Exclude(path) = failed.handle(Key::Char('y'), false) else {
+            panic!("y excludes");
+        };
+        failed.excluded(&path, Err("can't write config file /c: denied".to_owned()));
+        insta::assert_snapshot!("80x24_exclude_failed", render(&failed, 80, 24).backend());
     }
 
     #[test]
