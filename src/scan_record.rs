@@ -1,9 +1,11 @@
 //! Scan records: one JSON line per scan, in
 //! `~/.local/state/disk-cleanup/scans.jsonl` (or under `$XDG_STATE_HOME`),
 //! next to the history. Each line holds the scan's time, its scan roots, and
-//! the reclaimable size per clutter kind, so `scan` can say what grew since
-//! the last scan of the same roots.
+//! the reclaimable size per clutter kind, plus every candidate's path,
+//! clutter kind, and reclaimable size, so `scan` can say what grew since the
+//! last scan of the same roots, and which candidates grew most.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -16,6 +18,13 @@ use crate::scan::{ClutterKind, ScanReport};
 
 /// Writing drops scan records older than this many days.
 pub const KEEP_DAYS: u64 = 365;
+
+/// A candidate counts as a grower when it grew by at least this many bytes
+/// (100 MB) since the last scan.
+pub const GROWTH_MIN: u64 = 100_000_000;
+
+/// At most this many growers are listed.
+pub const GROWERS_SHOWN: usize = 5;
 
 /// Where the scan records live: `$XDG_STATE_HOME/disk-cleanup/scans.jsonl`
 /// when that variable holds an absolute path, otherwise
@@ -72,6 +81,21 @@ pub struct ScanRecord {
     pub scan_roots: Vec<PathBuf>,
     /// The reclaimable size of its candidates, per clutter kind.
     pub reclaimable_size: PerKind<u64>,
+    /// Every candidate it found. `None` on a line written before scan
+    /// records listed candidates: such a line gives no growers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<Vec<RecordedCandidate>>,
+}
+
+/// One candidate as a scan record lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedCandidate {
+    /// Where it is.
+    pub path: PathBuf,
+    /// Which clutter kind it is.
+    pub clutter_kind: ClutterKind,
+    /// Its reclaimable size in bytes.
+    pub reclaimable_size: u64,
 }
 
 impl ScanRecord {
@@ -83,10 +107,20 @@ impl ScanRecord {
             let size = reclaimable_size.get_mut(c.clutter_kind);
             *size = size.saturating_add(c.reclaimable_size);
         }
+        let candidates = report
+            .candidates
+            .iter()
+            .map(|c| RecordedCandidate {
+                path: c.path.clone(),
+                clutter_kind: c.clutter_kind,
+                reclaimable_size: c.reclaimable_size,
+            })
+            .collect();
         Self {
             time: humantime::format_rfc3339_seconds(time).to_string(),
             scan_roots: sorted(scan_roots),
             reclaimable_size,
+            candidates: Some(candidates),
         }
     }
 
@@ -103,6 +137,66 @@ pub struct SinceLastScan {
     pub time: String,
     /// The change in bytes per clutter kind: positive grew, negative shrank.
     pub change: PerKind<i64>,
+    /// The candidates that grew most, biggest growth first: at most
+    /// [`GROWERS_SHOWN`], each grown by at least [`GROWTH_MIN`].
+    pub grew: Vec<Growth>,
+}
+
+/// A candidate that grew since the last scan, matched to it by path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Growth {
+    /// Where it is.
+    pub path: PathBuf,
+    /// Which clutter kind it is.
+    pub kind: ClutterKind,
+    /// Its reclaimable size at the last scan, or `None` when it is new since
+    /// then.
+    pub before: Option<u64>,
+    /// Its reclaimable size now.
+    pub after: u64,
+}
+
+impl Growth {
+    /// Bytes it grew by: all of it when it is new.
+    #[must_use]
+    pub fn grown_by(&self) -> u64 {
+        self.after.saturating_sub(self.before.unwrap_or(0))
+    }
+
+    /// Whether it is new since the last scan.
+    #[must_use]
+    pub fn is_new(&self) -> bool {
+        self.before.is_none()
+    }
+}
+
+/// The candidates of `latest` that grew most since `earlier`. None when
+/// either record lists no candidates (a line from before they were listed).
+fn growers(earlier: &ScanRecord, latest: &ScanRecord) -> Vec<Growth> {
+    let (Some(before), Some(after)) = (&earlier.candidates, &latest.candidates) else {
+        return Vec::new();
+    };
+    let before: HashMap<&Path, u64> = before
+        .iter()
+        .map(|c| (c.path.as_path(), c.reclaimable_size))
+        .collect();
+    let mut grew: Vec<Growth> = after
+        .iter()
+        .map(|c| Growth {
+            path: c.path.clone(),
+            kind: c.clutter_kind,
+            before: before.get(c.path.as_path()).copied(),
+            after: c.reclaimable_size,
+        })
+        .filter(|g| g.grown_by() >= GROWTH_MIN)
+        .collect();
+    grew.sort_by(|a, b| {
+        b.grown_by()
+            .cmp(&a.grown_by())
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    grew.truncate(GROWERS_SHOWN);
+    grew
 }
 
 impl SinceLastScan {
@@ -119,6 +213,7 @@ impl SinceLastScan {
         Self {
             time: earlier.time.clone(),
             change,
+            grew: growers(earlier, latest),
         }
     }
 }
@@ -311,6 +406,110 @@ mod tests {
         assert_eq!(since.change.large_file, 0);
     }
 
+    fn sized(path: &str, size: u64) -> Candidate {
+        Candidate {
+            path: PathBuf::from(path),
+            ..candidate(ClutterKind::BuildArtifact, size)
+        }
+    }
+
+    fn record_with(candidates: Vec<Candidate>, time: SystemTime) -> ScanRecord {
+        ScanRecord::new(&report(candidates), &[PathBuf::from("/a")], time)
+    }
+
+    const MB: u64 = 1_000_000;
+
+    #[test]
+    fn a_record_lists_every_candidate() {
+        let record = record_with(vec![sized("/a/x/target", 5)], at(NOW));
+        let line: serde_json::Value = serde_json::to_value(&record).unwrap();
+        assert_eq!(
+            line["candidates"],
+            serde_json::json!([{"path": "/a/x/target", "clutter_kind": "build_artifact", "reclaimable_size": 5}])
+        );
+    }
+
+    #[test]
+    fn growers_are_matched_by_path_and_new_ones_count_in_full() {
+        let earlier = record_with(
+            vec![sized("/a/grew", 50 * MB), sized("/a/small", 10 * MB)],
+            at(NOW - DAY),
+        );
+        let latest = record_with(
+            vec![
+                sized("/a/grew", 400 * MB),
+                sized("/a/small", 109 * MB),
+                sized("/a/new", 150 * MB),
+            ],
+            at(NOW),
+        );
+        let since = SinceLastScan::between(&earlier, &latest);
+        assert_eq!(
+            since.grew,
+            vec![
+                Growth {
+                    path: PathBuf::from("/a/grew"),
+                    kind: ClutterKind::BuildArtifact,
+                    before: Some(50 * MB),
+                    after: 400 * MB,
+                },
+                Growth {
+                    path: PathBuf::from("/a/new"),
+                    kind: ClutterKind::BuildArtifact,
+                    before: None,
+                    after: 150 * MB,
+                },
+            ]
+        );
+        assert!(since.grew[1].is_new());
+        assert_eq!(since.grew[0].grown_by(), 350 * MB);
+    }
+
+    #[test]
+    fn small_growth_and_shrinking_are_not_growers_and_at_most_five_are() {
+        let names: Vec<String> = (0..7).map(|i| format!("/a/{i}")).collect();
+        let earlier = record_with(
+            names
+                .iter()
+                .map(|n| sized(n, 0))
+                .chain([sized("/a/shrank", 900 * MB), sized("/a/just", 0)])
+                .collect(),
+            at(NOW - DAY),
+        );
+        let latest = record_with(
+            names
+                .iter()
+                .zip(1..)
+                .map(|(n, i)| sized(n, i * 100 * MB))
+                .chain([
+                    sized("/a/shrank", 100 * MB),
+                    sized("/a/just", GROWTH_MIN - 1),
+                ])
+                .collect(),
+            at(NOW),
+        );
+        let grew: Vec<PathBuf> = SinceLastScan::between(&earlier, &latest)
+            .grew
+            .into_iter()
+            .map(|g| g.path)
+            .collect();
+        let want: Vec<PathBuf> = ["/a/6", "/a/5", "/a/4", "/a/3", "/a/2"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(grew, want);
+    }
+
+    #[test]
+    fn a_line_without_candidates_gives_no_growers() {
+        let mut earlier = record_with(Vec::new(), at(NOW - DAY));
+        earlier.candidates = None;
+        let latest = record_with(vec![sized("/a/new", 900 * MB)], at(NOW));
+        let since = SinceLastScan::between(&earlier, &latest);
+        assert_eq!(since.grew, Vec::new());
+        assert_eq!(since.change.build_artifact, 900_000_000);
+    }
+
     #[test]
     fn latest_for_matches_only_the_same_scan_roots() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -360,6 +559,7 @@ mod tests {
         )
         .unwrap();
         let read = records.records().unwrap();
+        assert_eq!(read[0].candidates, None);
         assert_eq!(read[0].reclaimable_size.tool_cache, 9);
         assert_eq!(read[0].reclaimable_size.build_artifact, 0);
     }

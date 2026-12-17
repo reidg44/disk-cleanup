@@ -66,7 +66,87 @@ fn second_scan_shows_what_grew() {
         .unwrap_or_else(|| panic!("{second}"));
     assert!(line.contains("build artifacts +2.0 MB"), "{line}");
     assert!(line.contains("tool caches 0 B"), "{line}");
+    assert!(
+        !second.contains(" grew "),
+        "2 MB is under the growth minimum: {second}"
+    );
     assert_eq!(lines(&home).len(), 2);
+    assert!(lines(&home)[1]["candidates"][0]["path"].is_string());
+}
+
+/// 110 MB: over the 100 MB growth minimum. Reclaimable size counts disk
+/// blocks, so the file is written out, not sparse.
+const GROWN: usize = 110_000_000;
+
+#[test]
+fn second_scan_names_the_growers_and_marks_new_ones() {
+    let (_dir, home) = temp_home();
+    project(&home);
+    let root = home_str(&home);
+    stdout(&home, &["scan", "--root", &root]);
+    write_file(&home.join("proj/target/big"), GROWN);
+    write_file(&home.join("web/package.json"), 10);
+    write_file(&home.join("web/node_modules/big"), GROWN);
+    let second = stdout(&home, &["scan", "--root", &root]);
+    let since = second
+        .lines()
+        .position(|l| l.starts_with("Since last scan ("))
+        .unwrap_or_else(|| panic!("{second}"));
+    let growers: Vec<&str> = second
+        .lines()
+        .skip(since + 1)
+        .take_while(|l| l.starts_with("  "))
+        .collect();
+    assert_eq!(growers.len(), 2, "{second}");
+    assert!(
+        growers
+            .iter()
+            .any(|l| l.starts_with("  target in ~/proj grew 110.0 MB") && !l.ends_with("(new)")),
+        "{second}"
+    );
+    assert!(
+        growers
+            .iter()
+            .any(|l| l.starts_with("  node_modules in ~/web grew 11") && l.ends_with("(new)")),
+        "{second}"
+    );
+}
+
+#[test]
+fn json_carries_the_growers() {
+    let (_dir, home) = temp_home();
+    project(&home);
+    let root = home_str(&home);
+    stdout(&home, &["scan", "--json", "--root", &root]);
+    write_file(&home.join("proj/target/big"), GROWN);
+    let second: serde_json::Value =
+        serde_json::from_str(&stdout(&home, &["scan", "--json", "--root", &root])).unwrap();
+    let grew = &second["since_last_scan"]["grew"];
+    assert_eq!(grew.as_array().map(Vec::len), Some(1), "{grew}");
+    assert_eq!(
+        grew[0]["path"],
+        home.join("proj/target").display().to_string().as_str()
+    );
+    assert_eq!(grew[0]["kind"], "build_artifact");
+    assert!(grew[0]["before"].as_u64() > Some(0), "{grew}");
+    assert!(grew[0]["after"].as_u64() >= Some(GROWN as u64), "{grew}");
+}
+
+#[test]
+fn an_older_line_without_candidates_gives_no_growers() {
+    let (_dir, home) = temp_home();
+    project(&home);
+    let root = home_str(&home);
+    stdout(&home, &["scan", "--root", &root]);
+    // Strip the candidate list, as a line written before #37 looks.
+    let mut line = lines(&home).remove(0);
+    line.as_object_mut().unwrap().remove("candidates");
+    fs::write(scans_file(&home), format!("{line}\n")).unwrap();
+    write_file(&home.join("proj/target/big"), GROWN);
+    let second = stdout(&home, &["scan", "--root", &root]);
+    assert!(second.contains("Since last scan ("), "{second}");
+    assert!(second.contains("build artifacts +110"), "{second}");
+    assert!(!second.contains(" grew "), "{second}");
 }
 
 #[test]

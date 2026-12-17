@@ -29,14 +29,22 @@ Total: 12 candidates, 46.0 GB reclaimable
 Free space on your home disk: 12.0 GB.
 ```
 
-Every `scan` and `clean` records its reclaimable size per clutter kind in
+Every `scan` and `clean` records its reclaimable size per clutter kind, and
+every candidate's path, clutter kind, and reclaimable size, in
 `~/.local/state/disk-cleanup/scans.jsonl` (`$XDG_STATE_HOME` if set; lines
 older than a year are dropped). From the second scan of the same scan roots
-on, `scan` says what changed since the last one:
+on, `scan` says what changed since the last one, and names the candidates
+(matched by path) that grew most: up to five, each by at least 100 MB, with
+`(new)` on one that wasn't there last time:
 
 ```text
 Since last scan (Dec 10): build artifacts +8.1 GB, tool caches −200.0 MB, app caches +40.0 MB, large files 0 B
+  node_modules in ~/code/app grew 8.1 GB
+  target in ~/code/tool grew 150.0 MB (new)
 ```
+
+`scan --json` has the same under `since_last_scan` (`change`, and `grew`:
+`path`, `kind`, `before`, `after`; `before` is `null` for a new one).
 
 After trashing, the report says how much is free now and about how much will
 be free once you empty the Trash (free now plus what was trashed):

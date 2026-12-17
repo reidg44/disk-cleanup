@@ -90,10 +90,13 @@ that the macOS permission notice was shown).
 _Avoid_: search, analyze, audit
 
 **Scan record**:
-One line per scan in `scans.jsonl`: when it ran, its scan roots, and the
-reclaimable size per clutter kind. `scan` compares against the newest earlier
-record of the same scan roots to say what grew. Records older than a year are
-dropped.
+One line per scan in `scans.jsonl`: when it ran, its scan roots, the
+reclaimable size per clutter kind, and every candidate's path, clutter kind,
+and reclaimable size. `scan` compares against the newest earlier record of the
+same scan roots to say what grew, per clutter kind and per candidate (the
+**growers**: up to five candidates, matched by path, that grew by 100 MB or
+more; a candidate new since then counts in full). Records older than a year
+are dropped; one written before candidates were listed gives no growers.
 _Avoid_: scan log, snapshot (APFS local snapshots are something else)
 
 **Denied folder**:

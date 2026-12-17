@@ -2,15 +2,9 @@
 
 ## Resume here
 
-v1 (#1), the full-screen picker (map #15), the silent picker trash (#26),
-the Go, pnpm, yarn, and Xcode DerivedData tool caches (#27), six more
-build artifact folders (#28), the free-space lines (#29), the restore
-picker (#30), `x` to exclude a row from the picker (#31), the scan
-timing study (#32), untrashable space (#33: Docker's disk image, APFS
-local snapshots), the scan on several threads (#36), and scan records
-with "Since last scan" (#34), and the read-only treemap on `t` (#35) are
-done. Next: #37 (which candidates grew most), then #38 (move and tick in
-the treemap).
+Next: #38 (move and tick in the picker's treemap), the last ready ticket.
+Start with `/reidg44-skills:next-ticket`. Done so far: v1 through #37 (the
+growers under "Since last scan"); `gh issue list --state closed` has the rest.
 
 ## Where things stand
 
@@ -82,8 +76,12 @@ the treemap).
   write rewrites the file (via `scans.jsonl.new` + rename), dropping lines
   over 365 days old and lines that don't parse. The FDA rescan isn't
   recorded. The date in "Since last scan (Dec 10)" is UTC (no local-time
-  dependency). #37 (per-candidate growth) needs per-candidate sizes in the
-  record: add a field, old lines read it as missing (`#[serde(default)]`).
+  dependency). Growers (#37): each record lists its candidates
+  (`candidates`, an `Option` so a line from before #37 reads as `None` and
+  gives no growers, rather than every candidate showing as new);
+  `SinceLastScan::grew` matches by path, `GROWTH_MIN` 100 MB, top
+  `GROWERS_SHOWN` 5. CLI tests write a real 110 MB file: reclaimable size
+  counts disk blocks, so a sparse file wouldn't grow anything.
 
 - The scan runs on several threads (#36): `src/pool.rs` drains one shared
   folder queue on `min(CPUs, 8)` threads, each with its own state, merged

@@ -13,11 +13,11 @@ use disk_cleanup::{
     TerminalProgress, Untrashable, Which, add_exclude, app_cache_root, app_caches_in,
     default_config_path, default_history_path, default_scans_path, find_app_caches,
     find_tool_caches, find_unopened_downloads, find_untrashable, free_after_trash_line,
-    free_space_line, hidden_note, hide_small_app_caches, home_trash_items, known_tool_caches,
-    list_local_snapshots, notice_marker, notice_once, offer_access, open_full_disk_access, plan,
-    reads_protected, render_denied, render_dry_run, render_human, render_json, render_outcome,
-    render_restore, render_untrashable, restorable, restore, scan_all, since_last_scan_line,
-    trash_candidates, unreadable_note, with_progress,
+    free_space_line, grower_lines, hidden_note, hide_small_app_caches, home_trash_items,
+    known_tool_caches, list_local_snapshots, notice_marker, notice_once, offer_access,
+    open_full_disk_access, plan, reads_protected, render_denied, render_dry_run, render_human,
+    render_json, render_outcome, render_restore, render_untrashable, restorable, restore, scan_all,
+    since_last_scan_line, trash_candidates, unreadable_note, with_progress,
 };
 
 /// Find and reclaim disk space from caches, build artifacts, and other clutter.
@@ -532,6 +532,7 @@ fn print_human(report: &ScanReport, home: &Path, since: Option<&SinceLastScan>) 
     print!("{}", render_human(report));
     if let Some(since) = since {
         println!("{}", since_last_scan_line(since, SystemTime::now()));
+        print!("{}", grower_lines(since, home));
     }
     if let Some(section) = render_untrashable(&untrashable(home)) {
         print!("{section}");

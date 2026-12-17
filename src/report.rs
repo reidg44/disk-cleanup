@@ -243,8 +243,10 @@ pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
 /// `untrashable` lists the untrashable space, each with a `kind`
 /// (`docker_disk_image` with `path` and `disk_size`, or
 /// `local_snapshots` with `count`); `since_last_scan` is the last scan of
-/// the same scan roots (`time`) and the change in bytes per clutter kind
-/// (`change`), or `null` when there was none.
+/// the same scan roots (`time`), the change in bytes per clutter kind
+/// (`change`), and the candidates that grew most (`grew`: `path`, `kind`,
+/// `before`, which is `null` for a new one, and `after`), or `null` when
+/// there was none.
 ///
 /// # Panics
 /// Never in practice: candidates hold only strings and integers.
@@ -324,6 +326,27 @@ pub fn since_last_scan_line(since: &SinceLastScan, now: std::time::SystemTime) -
         short_date(&since.time, now),
         changes.join(", ")
     )
+}
+
+/// The lines under [`since_last_scan_line`] naming the candidates that
+/// grew most, one each: "  `node_modules` in ~/code/app grew 8.1 GB", with
+/// " (new)" for one that is new since the last scan. Empty when none grew.
+#[must_use]
+pub fn grower_lines(since: &SinceLastScan, home: &std::path::Path) -> String {
+    let mut out = String::new();
+    for g in &since.grew {
+        let place = match (g.path.file_name(), g.path.parent()) {
+            (Some(name), Some(parent)) => format!(
+                "{} in {}",
+                name.to_string_lossy(),
+                crate::progress::tilde(parent, home)
+            ),
+            _ => crate::progress::tilde(&g.path, home),
+        };
+        let new = if g.is_new() { " (new)" } else { "" };
+        let _ = writeln!(out, "  {place} grew {}{new}", human_size(g.grown_by()));
+    }
+    out
 }
 
 /// "Dec 10" from an RFC 3339 time, plus ", 2025" when its year isn't
@@ -474,7 +497,32 @@ mod tests {
                 app_cache: 40_000_000,
                 large_file: 0,
             },
+            grew: Vec::new(),
         }
+    }
+
+    #[test]
+    fn grower_lines_name_each_grower_and_mark_new_ones() {
+        let mut since = since("2025-12-01T10:00:00Z");
+        assert_eq!(grower_lines(&since, std::path::Path::new("/h")), "");
+        since.grew = vec![
+            crate::scan_record::Growth {
+                path: "/h/code/app/node_modules".into(),
+                kind: ClutterKind::BuildArtifact,
+                before: Some(100_000_000),
+                after: 8_200_000_000,
+            },
+            crate::scan_record::Growth {
+                path: "/elsewhere/target".into(),
+                kind: ClutterKind::BuildArtifact,
+                before: None,
+                after: 150_000_000,
+            },
+        ];
+        assert_eq!(
+            grower_lines(&since, std::path::Path::new("/h")),
+            "  node_modules in ~/code/app grew 8.1 GB\n  target in /elsewhere grew 150.0 MB (new)\n"
+        );
     }
 
     #[test]
@@ -506,6 +554,7 @@ mod tests {
             json["since_last_scan"]["change"]["tool_cache"],
             -200_000_000
         );
+        assert_eq!(json["since_last_scan"]["grew"], serde_json::json!([]));
     }
 
     #[test]
