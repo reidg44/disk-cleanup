@@ -24,7 +24,12 @@ const KINDS: [&str; 5] = [
     "Large files",
     "Unopened downloads",
 ];
-const VARIANTS: [&str; 3] = ["Boxed list", "Table", "Dense with bars"];
+const VARIANTS: [&str; 4] = [
+    "A Boxed list",
+    "A+ Boxed list in color",
+    "B Table",
+    "C Dense with bars",
+];
 
 struct Item {
     path: &'static str,
@@ -249,7 +254,7 @@ impl App {
             cursor: 0,
             filter: String::new(),
             filtering: false,
-            variant: 0,
+            variant: 1,
             dialog: false,
             message: None,
         }
@@ -617,6 +622,179 @@ fn variant_a(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(hints(app, keys.width), keys);
 }
 
+// ---------- Variant A+: A in color (named ANSI colors, so the theme adapts) ----------
+
+fn kind_color(k: usize) -> Color {
+    [
+        Color::Blue,
+        Color::Magenta,
+        Color::Yellow,
+        Color::Red,
+        Color::Cyan,
+    ][k]
+}
+
+fn size_span(b: u64) -> Span<'static> {
+    let s = Span::raw(format!("{:>8}", size(b)));
+    if b >= 10_000_000_000 {
+        s.red().bold()
+    } else if b >= 1_000_000_000 {
+        s.yellow()
+    } else {
+        s
+    }
+}
+
+/// The cursor row: one solid bar, white on blue, whatever the row's colors.
+fn cursor_bar(line: Line<'static>, width: usize) -> Line<'static> {
+    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    Line::from(format!("{text:<width$}"))
+        .white()
+        .on_blue()
+        .bold()
+}
+
+fn variant_a_color(f: &mut Frame, app: &App, area: Rect) {
+    let [top, list, details, keys] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(5),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    let (n, s) = app.ticked_total();
+    f.render_widget(
+        Line::from(vec![
+            Span::raw(" disk-cleanup clean ").black().on_cyan().bold(),
+            Span::raw("  Ticked: "),
+            Span::raw(format!("{n} · {}", size(s))).green().bold(),
+        ]),
+        top,
+    );
+
+    let block = Block::bordered()
+        .border_style(Style::new().cyan())
+        .title(Line::from(" Candidates ").bold());
+    let inner = block.inner(list);
+    f.render_widget(block, list);
+    let entries = app.entries();
+    let (from, to) = window(entries.len(), app.cursor, inner.height as usize);
+    let w = inner.width as usize;
+    let lines: Vec<Line> = (from..to)
+        .map(|ix| {
+            let line = match entries[ix] {
+                Entry::Header(k) => Line::from(vec![
+                    Span::raw(format!("{} {}", fold_mark(app, k), KINDS[k]))
+                        .fg(kind_color(k))
+                        .bold(),
+                    Span::raw(format!("  {}", app.group_label(k))).dim(),
+                ]),
+                Entry::Item(i) => {
+                    let it = &app.items[i];
+                    let note = if it.in_use { "  in use" } else { "" };
+                    let fixed = 4 + 3 + 1 + 8 + 2 + note.len();
+                    let path = fit(it.path, w.saturating_sub(fixed));
+                    if it.in_use {
+                        Line::from(vec![
+                            Span::raw(format!(
+                                "    {} {:>8}  {path}",
+                                tick_mark(it),
+                                size(it.size)
+                            ))
+                            .dark_gray(),
+                            Span::raw(note).red(),
+                        ])
+                    } else {
+                        let mark = Span::raw(tick_mark(it));
+                        let mark = if it.ticked {
+                            mark.green().bold()
+                        } else {
+                            mark.dark_gray()
+                        };
+                        Line::from(vec![
+                            Span::raw("    "),
+                            mark,
+                            Span::raw(" "),
+                            size_span(it.size),
+                            Span::raw(format!("  {path}")),
+                        ])
+                    }
+                }
+            };
+            if ix == app.cursor {
+                cursor_bar(line, w)
+            } else {
+                line
+            }
+        })
+        .collect();
+    f.render_widget(Paragraph::new(lines), inner);
+
+    let (lines, color) = match app.current() {
+        Some(Entry::Item(i)) => {
+            let it = &app.items[i];
+            let mut second = vec![size_span(it.size).bold(), Span::raw(" · ")];
+            second.push(Span::raw(if it.kind == 4 {
+                it.last_used.to_string()
+            } else {
+                format!("last used {}", it.last_used)
+            }));
+            if !it.owner.is_empty() {
+                second.push(Span::raw(format!(" · {}, ", it.owner)));
+                second.push(if it.in_use {
+                    Span::raw("in use").red().bold()
+                } else {
+                    Span::raw("not running").green()
+                });
+            }
+            let why = Span::raw(it.why);
+            let why = if it.ticked {
+                why.green()
+            } else if it.in_use {
+                why.red()
+            } else {
+                why.yellow()
+            };
+            (
+                vec![
+                    Line::from(it.path).bold(),
+                    Line::from(second),
+                    Line::from(why),
+                ],
+                kind_color(it.kind),
+            )
+        }
+        Some(Entry::Header(k)) => (
+            vec![
+                Line::from(KINDS[k]).fg(kind_color(k)).bold(),
+                Line::from(app.group_label(k)),
+                Line::from("Space ticks or unticks the whole group (in-use rows stay unticked).")
+                    .dim(),
+            ],
+            kind_color(k),
+        ),
+        None => (
+            vec![Line::from("No candidates match the filter.").dim()],
+            Color::Gray,
+        ),
+    };
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_style(Style::new().fg(color))
+                .title(Line::from(" Details ").bold()),
+        ),
+        details,
+    );
+    let mut h = hints(app, keys.width);
+    for span in &mut h.spans {
+        if span.style.add_modifier.contains(Modifier::BOLD) && app.message.is_none() {
+            span.style = span.style.fg(Color::Cyan);
+        }
+    }
+    f.render_widget(h, keys);
+}
+
 // ---------- Variant B: table with columns, group rows as separators ----------
 
 fn variant_b(f: &mut Frame, app: &App, area: Rect) {
@@ -853,11 +1031,7 @@ fn too_small(f: &mut Frame, area: Rect) {
 }
 
 fn switcher(f: &mut Frame, app: &App, area: Rect) {
-    let text = format!(
-        " PROTOTYPE ◀ {} {} ▶ Tab ",
-        (b'A' + app.variant as u8) as char,
-        VARIANTS[app.variant]
-    );
+    let text = format!(" PROTOTYPE ◀ {} ▶ Tab ", VARIANTS[app.variant]);
     let w = text.chars().count() as u16;
     if area.width > w {
         f.render_widget(Line::from(text).black().on_magenta().centered(), area);
@@ -874,7 +1048,8 @@ fn draw(f: &mut Frame, app: &App) {
     let [bar, area] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(full);
     match app.variant {
         0 => variant_a(f, app, area),
-        1 => variant_b(f, app, area),
+        1 => variant_a_color(f, app, area),
+        2 => variant_b(f, app, area),
         _ => variant_c(f, app, area),
     }
     if app.dialog {
@@ -895,19 +1070,93 @@ fn dump(spec: &str) -> io::Result<()> {
             app.cursor = cursor;
             let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
             t.draw(|f| draw(f, &app)).unwrap();
-            println!(
-                "=== {} {} at {w}x{h}: {label}",
-                (b'A' + v as u8) as char,
-                VARIANTS[v]
-            );
+            println!("=== {} at {w}x{h}: {label}", VARIANTS[v]);
             println!("{}", t.backend());
         }
     }
     Ok(())
 }
 
+fn css(c: Color, dark: bool, fallback: &str) -> String {
+    let (d, l) = match c {
+        Color::Black => ("#1e1e1e", "#000000"),
+        Color::Red => ("#f2777a", "#c91b00"),
+        Color::Green => ("#99cc99", "#00a600"),
+        Color::Yellow => ("#ffcc66", "#a68a00"),
+        Color::Blue => ("#6699cc", "#0225c7"),
+        Color::Magenta => ("#cc99cc", "#b200b2"),
+        Color::Cyan => ("#66cccc", "#00a6b2"),
+        Color::Gray | Color::White => ("#e0e0e0", "#bfbfbf"),
+        Color::DarkGray => ("#777777", "#808080"),
+        _ => return fallback.to_string(),
+    };
+    (if dark { d } else { l }).to_string()
+}
+
+/// PROTOTYPE helper: renders one variant to HTML, in a dark and a light theme.
+fn html(spec: &str, variant: usize, out: &str) -> io::Result<()> {
+    let (w, h) = spec.split_once('x').expect("WxH");
+    let (w, h): (u16, u16) = (w.parse().unwrap(), h.parse().unwrap());
+    let mut page = String::from(
+        "<html><head><meta charset='utf-8'></head><body style='background:#888;font-family:Menlo,monospace;font-size:13px'>",
+    );
+    for (label, dialog) in [("cursor on a row", false), ("confirm dialog", true)] {
+        let mut app = App::new();
+        app.variant = variant;
+        app.cursor = 2;
+        app.dialog = dialog;
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| draw(f, &app)).unwrap();
+        let buf = t.backend().buffer().clone();
+        for dark in [true, false] {
+            let (bg0, fg0) = if dark {
+                ("#1e1e1e", "#d0d0d0")
+            } else {
+                ("#ffffff", "#1e1e1e")
+            };
+            page.push_str(&format!("<p>{} · {label} · {}</p><pre style='background:{bg0};color:{fg0};padding:8px;line-height:1.25;display:inline-block'>", VARIANTS[variant], if dark { "dark" } else { "light" }));
+            for y in 0..h {
+                for x in 0..w {
+                    let c = &buf[(x, y)];
+                    let rev = c.modifier.contains(Modifier::REVERSED);
+                    let mut fg = css(c.fg, dark, fg0);
+                    let mut bg = css(c.bg, dark, bg0);
+                    if rev {
+                        std::mem::swap(&mut fg, &mut bg);
+                    }
+                    let bold = if c.modifier.contains(Modifier::BOLD) {
+                        "font-weight:bold;"
+                    } else {
+                        ""
+                    };
+                    let dim = if c.modifier.contains(Modifier::DIM) {
+                        "opacity:.6;"
+                    } else {
+                        ""
+                    };
+                    let sym = c.symbol().replace('&', "&amp;").replace('<', "&lt;");
+                    page.push_str(&format!(
+                        "<span style='color:{fg};background:{bg};{bold}{dim}'>{sym}</span>"
+                    ));
+                }
+                page.push('\n');
+            }
+            page.push_str("</pre>");
+        }
+    }
+    page.push_str("</body></html>");
+    std::fs::write(out, page)
+}
+
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--html") {
+        return html(
+            &args[pos + 1],
+            args[pos + 2].parse().unwrap(),
+            &args[pos + 3],
+        );
+    }
     if let Some(pos) = args.iter().position(|a| a == "--dump") {
         return dump(&args[pos + 1]);
     }
