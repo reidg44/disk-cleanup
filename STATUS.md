@@ -2,9 +2,10 @@
 
 ## Resume here
 
-No open slice tickets under the v1 parent #1. Next: decide what v1 still
-needs (`backlog-grooming` against #1), or pick a follow-up from the notes
-below with `new-ticket`.
+v1 (#1) is done. Next tickets, in the order `next-ticket` picks them: #10
+(hide app caches under `app_cache_min`), #11 (`clean` lists denied folders
+and offers Full Disk Access), #14 (npm `cache=` in `.npmrc`). Untriaged:
+#12 (Linux app-cache owner names), #13 (atime on macOS).
 
 ## Where things stand
 
@@ -44,31 +45,21 @@ below with `new-ticket`.
 
 ## Notes for the next slices
 
-- On this Mac the scan lists about 216 app caches (9 GB), most tiny. A
-  minimum size for app caches, or folding small ones, would make the picker
-  shorter.
-- Linux app-cache owners match the folder name only: `google-chrome` or
-  `mozilla` won't match the running `chrome` or `firefox`. macOS
-  `com.apple.*` daemons that `lsappinfo` doesn't list match only if the
-  bundle id's last part is the daemon's process name.
+- macOS `com.apple.*` daemons that `lsappinfo` doesn't list match an app
+  cache only if the bundle id's last part is the daemon's process name.
+- `--root` still checks `~/Downloads` (open question from #8). Possible
+  follow-up: Linux per-disk Trash (ADR 0003, Considered Options).
 - A config `app_caches` path inside `~/Library/Caches/<app>` hides that whole
   app folder (the overlap rule keeps the config entry).
 - New `ClutterKind`: `plan::plan` won't compile until its pre-tick rule is
   written; add its `label`, `group_title`, `ticked_by_all`, and `is_cache` in
   `src/scan.rs`.
 - The picker is line-based, not raw mode: Esc works only as Esc then Enter.
-- `clean` prints the permission notice too (it shares `scan()`), but not the
-  denied list or the Full Disk Access offer; it keeps the unreadable note.
 - A terminal gets Full Disk Access only after it is quit and reopened, so the
   in-process rescan rarely helps after granting FDA.
 - Driving the CLI under `script` with piped input: keep stdin open
   (`(printf 'y\n'; sleep 30) | script ...`) or `script` closes the pty and
   kills a slow step such as the rescan.
-- Open questions from #8's review: macOS may not update atime on open, so
-  "unopened" may miss some files (Spotlight's last-used date is an
-  alternative); `--root` still checks `~/Downloads`.
-- Possible follow-ups: npm's `cache=` in `.npmrc` isn't read; Linux
-  per-disk Trash (ADR 0003, Considered Options).
 - A scan of `~/projects` plus `~/Downloads` takes about 25 s in a debug
   build; app caches add about 10 s.
 
