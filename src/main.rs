@@ -11,10 +11,10 @@ use disk_cleanup::{
     Candidate, Config, Excludes, History, IfMissing, Os, PERMISSION_NOTICE, Picker,
     RunningProcesses, ScanReport, StopOnCtrlC, SystemTrash, TerminalProgress, Which,
     app_cache_root, app_caches_in, default_config_path, default_history_path, find_app_caches,
-    find_tool_caches, find_unopened_downloads, hidden_note, hide_small_app_caches,
-    home_trash_items, known_tool_caches, notice_marker, notice_once, offer_access,
-    open_full_disk_access, plan, reads_protected, render_denied, render_dry_run, render_human,
-    render_json, render_outcome, render_restore, restore, scan_all, trash_candidates,
+    find_tool_caches, find_unopened_downloads, free_after_trash_line, free_space_line, hidden_note,
+    hide_small_app_caches, home_trash_items, known_tool_caches, notice_marker, notice_once,
+    offer_access, open_full_disk_access, plan, reads_protected, render_denied, render_dry_run,
+    render_human, render_json, render_outcome, render_restore, restore, scan_all, trash_candidates,
     unreadable_note, with_progress,
 };
 
@@ -120,10 +120,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Scan { roots, json } => {
             let report = scan(&setup, &roots, !json)?;
             if json {
-                println!("{}", render_json(&report));
+                println!("{}", render_json(&report, free_space(&setup.home)));
                 print_unreadable_note(&report);
             } else {
-                print_human(&report);
+                print_human(&report, &setup.home);
                 let offer = if interactive() {
                     Offer::AndPrintRescan
                 } else {
@@ -230,6 +230,7 @@ fn run_clean(setup: &Setup, roots: &RootArgs, mode: Mode) -> Result<ExitCode, St
         Mode::DryRun => {
             print!("{}", render_dry_run(&plan, days));
             print_note(hidden.as_deref());
+            print_free_space(&setup.home);
             ExitCode::SUCCESS
         }
     };
@@ -275,6 +276,12 @@ fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>) -> ExitCode {
     let outcome = trash_candidates(candidates, &trasher, &history, &owners, stop);
     drop(ctrl_c);
     print!("{}", render_outcome(&outcome));
+    if let Some(free) = free_space(&setup.home) {
+        println!(
+            "{}",
+            free_after_trash_line(free, outcome.trashed_reclaimable_size())
+        );
+    }
     if !outcome.trashed.is_empty() {
         println!("Changed your mind? `disk-cleanup restore` puts them back.");
     }
@@ -413,9 +420,24 @@ fn print_note(note: Option<&str>) {
     }
 }
 
-/// The candidates on stdout, then the unreadable note on stderr.
-fn print_human(report: &ScanReport) {
+/// The space the user can still write on the disk holding `home`, or `None`
+/// when it can't be read.
+fn free_space(home: &Path) -> Option<u64> {
+    fs4::available_space(home).ok()
+}
+
+/// The home disk's free space line on stdout, when it can be read.
+fn print_free_space(home: &Path) {
+    if let Some(free) = free_space(home) {
+        println!("{}", free_space_line(free));
+    }
+}
+
+/// The candidates and the home disk's free space on stdout, then the
+/// unreadable note on stderr.
+fn print_human(report: &ScanReport, home: &Path) {
     print!("{}", render_human(report));
+    print_free_space(home);
     print_unreadable_note(report);
 }
 
@@ -459,7 +481,7 @@ fn ask_for_access(
     let mut rescan = || match scan(setup, roots, true) {
         Ok(again) => {
             if offer == Offer::AndPrintRescan {
-                print_human(&again);
+                print_human(&again, &setup.home);
             }
             let denied = again.denied.clone();
             rescanned = Some(again);

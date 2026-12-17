@@ -233,15 +233,16 @@ pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// The scan as JSON: `{"candidates": [...], "skipped": [...]}`. Each
-/// candidate has `clutter_kind`, `path`, `reclaimable_size`, `in_use`, and
-/// `owners` when it has any; `skipped` lists the folders the OS refused to
-/// let the scan read.
+/// The scan as JSON: `{"candidates": [...], "skipped": [...], "free_space":
+/// N}`. Each candidate has `clutter_kind`, `path`, `reclaimable_size`,
+/// `in_use`, and `owners` when it has any; `skipped` lists the folders the OS
+/// refused to let the scan read; `free_space` is the home disk's free space in
+/// bytes, or `null` when it couldn't be read.
 ///
 /// # Panics
 /// Never in practice: candidates hold only strings and integers.
 #[must_use]
-pub fn render_json(report: &ScanReport) -> String {
+pub fn render_json(report: &ScanReport, free_space: Option<u64>) -> String {
     let skipped: Vec<String> = report
         .denied
         .iter()
@@ -250,8 +251,31 @@ pub fn render_json(report: &ScanReport) -> String {
     let json = serde_json::json!({
         "candidates": report.candidates,
         "skipped": skipped,
+        "free_space": free_space,
     });
     serde_json::to_string_pretty(&json).expect("candidates serialize")
+}
+
+/// One line with the home disk's free space: "Free space on your home disk:
+/// <size>."
+#[must_use]
+pub fn free_space_line(free: u64) -> String {
+    format!("Free space on your home disk: {}.", human_size(free))
+}
+
+/// After trashing: the home disk's free space now, and about how much will be
+/// free once the Trash is emptied (now plus `trashed`, the trashed reclaimable
+/// size). With nothing trashed, just [`free_space_line`].
+#[must_use]
+pub fn free_after_trash_line(free_now: u64, trashed: u64) -> String {
+    if trashed == 0 {
+        return free_space_line(free_now);
+    }
+    format!(
+        "{} free now, about {} once you empty the Trash.",
+        human_size(free_now),
+        human_size(free_now.saturating_add(trashed))
+    )
 }
 
 /// One line saying how many small app caches the scan hid: "Hid N app
@@ -311,6 +335,39 @@ mod tests {
         assert_eq!(human_size(999_960), "1.0 MB");
         assert_eq!(human_size(1_550_000), "1.6 MB");
         assert_eq!(human_size(23_400_000_000), "23.4 GB");
+    }
+
+    #[test]
+    fn free_space_line_names_the_home_disk() {
+        assert_eq!(
+            free_space_line(12_000_000_000),
+            "Free space on your home disk: 12.0 GB."
+        );
+    }
+
+    #[test]
+    fn after_trashing_free_space_adds_what_emptying_the_trash_frees() {
+        assert_eq!(
+            free_after_trash_line(12_000_000_000, 46_000_000_000),
+            "12.0 GB free now, about 58.0 GB once you empty the Trash."
+        );
+        // Nothing trashed: only the free space now.
+        assert_eq!(
+            free_after_trash_line(12_000_000_000, 0),
+            "Free space on your home disk: 12.0 GB."
+        );
+    }
+
+    #[test]
+    fn json_has_free_space_in_bytes_beside_the_old_fields() {
+        let report = ScanReport::default();
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&report, Some(12_345))).unwrap();
+        assert_eq!(json["free_space"], 12_345);
+        assert_eq!(json["candidates"], serde_json::json!([]));
+        assert_eq!(json["skipped"], serde_json::json!([]));
+        let json: serde_json::Value = serde_json::from_str(&render_json(&report, None)).unwrap();
+        assert_eq!(json["free_space"], serde_json::Value::Null);
     }
 
     #[test]

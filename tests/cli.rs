@@ -130,3 +130,35 @@ fn xdg_data_home_trash_is_excluded() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("2 candidates"), "{text}");
 }
+
+// Free space (#29). The value is the real disk's, so only its shape is checked.
+
+/// Whether `text` has a "Free space on your home disk: <size>." line.
+fn has_free_space_line(text: &str) -> bool {
+    text.lines().any(|l| {
+        l.strip_prefix("Free space on your home disk: ")
+            .is_some_and(|rest| rest.ends_with("B."))
+    })
+}
+
+#[test]
+fn scan_and_the_clean_dry_run_show_the_home_disk_free_space() {
+    let home = sample_home();
+    let root = home.path().canonicalize().unwrap();
+    for args in [&["scan"][..], &["clean", "--no-picker"][..]] {
+        let out = run(&root, args, &[]);
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(has_free_space_line(&text), "{args:?}: {text}");
+    }
+}
+
+#[test]
+fn scan_json_has_free_space_in_bytes() {
+    let home = sample_home();
+    let root = home.path().canonicalize().unwrap();
+    let out = run(&root, &["scan", "--json"], &[]);
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(json["free_space"].as_u64().is_some_and(|n| n > 0), "{json}");
+    assert!(json["candidates"].is_array() && json["skipped"].is_array());
+}

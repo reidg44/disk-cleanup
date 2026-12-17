@@ -303,7 +303,8 @@ fn default_thresholds_skip_ordinary_files() {
     age_file(&home.join("Downloads/old.dmg"), 120);
     let out = run(&home, &["scan", "--json"], &[]);
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(json, serde_json::json!({"candidates": [], "skipped": []}));
+    assert_eq!(json["candidates"], serde_json::json!([]));
+    assert_eq!(json["skipped"], serde_json::json!([]));
 }
 
 #[test]

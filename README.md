@@ -11,7 +11,7 @@ files; `clean` lets you pick which to move to the Trash.
 ```bash
 disk-cleanup scan                  # build artifacts under your home folder, and tool caches
 disk-cleanup scan --root ~/code    # scan another folder for this run
-disk-cleanup scan --json           # {"candidates": [...], "skipped": [denied folders]}
+disk-cleanup scan --json           # {"candidates": [...], "skipped": [denied folders], "free_space": bytes}
 disk-cleanup clean                 # pick what to trash (in a terminal)
 disk-cleanup clean --no-picker     # dry run: what --trash would move
 disk-cleanup clean --trash         # skip the picker, trash what would be pre-ticked
@@ -19,6 +19,22 @@ disk-cleanup restore               # put back everything the last clean trashed
 disk-cleanup restore --all         # put back everything still in the Trash
 disk-cleanup restore PATH...       # put back these original paths
 disk-cleanup restore --dry-run     # list what would be put back
+```
+
+`scan` and the `clean` dry run end with the free space on your home
+folder's disk:
+
+```text
+Total: 12 candidates, 46.0 GB reclaimable
+Free space on your home disk: 12.0 GB.
+```
+
+After trashing, the report says how much is free now and about how much will
+be free once you empty the Trash (free now plus what was trashed):
+
+```text
+Trashed 12 candidates, 46.0 GB reclaimable. Empty the Trash to free 46.0 GB.
+12.0 GB free now, about 58.0 GB once you empty the Trash.
 ```
 
 While `scan` and `clean` scan, a line on stderr shows the step, how many

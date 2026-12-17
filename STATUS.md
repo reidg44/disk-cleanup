@@ -3,9 +3,9 @@
 ## Resume here
 
 v1 (#1), the full-screen picker (map #15), the silent picker trash (#26),
-the Go, pnpm, yarn, and Xcode DerivedData tool caches (#27), and six more
-build artifact folders (#28) are done. Next: #29 (free disk space before and
-after trashing); #30-#33 are ready after it.
+the Go, pnpm, yarn, and Xcode DerivedData tool caches (#27), six more
+build artifact folders (#28), and the free-space lines (#29) are done.
+Next: #30 (pick what to restore in the picker); #31-#33 are ready after it.
 
 ## Where things stand
 
@@ -58,6 +58,15 @@ after trashing); #30-#33 are ready after it.
 - v1 plan: parent issue #1.
 
 ## Notes for the next slices
+
+- Free space (#29) is the home disk's `fs4::available_space` (`f_bavail`,
+  matches `df`), read in `src/main.rs` (`free_space`) and rendered by
+  `report::free_space_line` / `free_after_trash_line`. `scan --json` has
+  `free_space` (bytes or `null`): JSON tests should check fields, not the
+  whole object.
+- Hand-check `clean --trash` with `env -i PATH=/usr/bin:/bin HOME=<temp>`
+  and `--root <temp>`: a set `PNPM_HOME` (or any tool cache variable) would
+  otherwise point at a real cache.
 
 - Build artifacts live in `BUILD_ARTIFACTS` (`src/scan.rs`). A marker
   starting with `*` matches any file ending with the rest (`*.tf` beside

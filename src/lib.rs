@@ -48,8 +48,8 @@ pub use picker::{
 pub use plan::{TrashOutcome, TrashPlan, plan, trash_candidates};
 pub use progress::{Phase, Progress, TerminalProgress, render_progress, with_progress};
 pub use report::{
-    hidden_note, render_dry_run, render_human, render_json, render_outcome, render_restore,
-    unreadable_note,
+    free_after_trash_line, free_space_line, hidden_note, render_dry_run, render_human, render_json,
+    render_outcome, render_restore, unreadable_note,
 };
 pub use restore::{RestoreOutcome, Restored, Which, restore};
 pub use scan::{Candidate, ClutterKind, HiddenAppCaches, ScanReport, scan, scan_all};
