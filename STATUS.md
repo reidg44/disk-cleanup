@@ -2,9 +2,9 @@
 
 ## Resume here
 
-v1 (#1) is done. Next tickets, in the order `next-ticket` picks them: #10
-(hide app caches under `app_cache_min`), #11 (`clean` lists denied folders
-and offers Full Disk Access), #14 (npm `cache=` in `.npmrc`). Untriaged:
+v1 (#1) is done. Next tickets, in the order `next-ticket` picks them: #11
+(`clean` lists denied folders and offers Full Disk Access), #14 (npm
+`cache=` in `.npmrc`). Untriaged:
 #12 (Linux app-cache owner names), #13 (atime on macOS).
 
 ## Where things stand
@@ -37,6 +37,8 @@ and offers Full Disk Access), #14 (npm `cache=` in `.npmrc`). Untriaged:
   `scan` offers to open Full Disk Access (`open` with
   `FULL_DISK_ACCESS_URL`) and to rescan (a full rescan). `scan --json` is
   `{"candidates": [...], "skipped": [...]}` on every OS.
+- App caches under `app_cache_min` (10 MB) are hidden, with one "Hid N app
+  caches" line in human output; config-added ones are always listed.
 - Large-file thresholds: config `large_file_min` (1 GB), `stale_download_min`
   (100 MB), `stale_download_days` (90). Sizes take bytes or `"500 MB"`
   (decimal units). The threshold compares reclaimable size, so a hardlinked

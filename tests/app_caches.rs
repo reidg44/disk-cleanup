@@ -10,7 +10,8 @@ use std::time::SystemTime;
 
 use disk_cleanup::{
     CacheLocation, ClutterKind, Excludes, Os, OwnerCheck, Picker, ScanReport, app_cache_root,
-    app_caches_in, find_app_caches, find_tool_caches, known_tool_caches, plan, render_dry_run,
+    app_caches_in, find_app_caches, find_tool_caches, hide_small_app_caches, known_tool_caches,
+    plan, render_dry_run,
 };
 use tempfile::TempDir;
 
@@ -210,7 +211,7 @@ fn home_with_app_caches() -> (TempDir, PathBuf, PathBuf) {
     common::write_config(
         &home,
         &format!(
-            "app_caches = [{{ path = \"~/Slack/Cache\", owner = \"{}\" }}]\n",
+            "app_cache_min = 1\napp_caches = [{{ path = \"~/Slack/Cache\", owner = \"{}\" }}]\n",
             this_process()
         ),
     );
@@ -282,4 +283,67 @@ fn build_artifacts_inside_an_app_cache_are_not_listed_twice() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(!text.contains("crate/target"), "{text}");
     assert!(!text.contains("build artifact"), "{text}");
+}
+
+#[test]
+fn small_app_caches_are_hidden_unless_the_config_adds_them() {
+    let (_dir, home) = mac_home();
+    let caches = home.join("Library/Caches");
+    // Google (200 kB) is in use; it is hidden all the same.
+    let mut report = find(&home, vec!["Google"]);
+    hide_small_app_caches(&mut report, 300_000, &[caches.join("Homebrew")]);
+    assert_eq!(
+        paths(&report),
+        vec![caches.join("com.spotify.client"), caches.join("Homebrew")]
+    );
+    let hidden = report.hidden_app_caches;
+    assert_eq!((hidden.count, hidden.min), (1, 300_000));
+    assert!(hidden.reclaimable_size >= 200_000);
+}
+
+/// A home with a 50 kB and a 5 kB app cache in the system's cache location,
+/// and a 2 kB one the config adds, with `app_cache_min` at 20 kB.
+fn home_with_small_app_caches() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let root = app_cache_root(&home, Os::current(), &|_| None);
+    write_file(&root.join("com.example.BigDc/blob"), 50_000);
+    write_file(&root.join("com.example.SmallDc/blob"), 5_000);
+    write_file(&home.join("Tiny/Cache/blob"), 2_000);
+    common::write_config(
+        &home,
+        "app_cache_min = \"20 kB\"\napp_caches = [{ path = \"~/Tiny/Cache\", owner = \"no-such-owner-dc\" }]\n",
+    );
+    (dir, home)
+}
+
+#[test]
+fn scan_hides_small_app_caches_with_one_line() {
+    let (_dir, home) = home_with_small_app_caches();
+    let out = run(&home, &["scan"], &[]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("com.example.BigDc"), "{text}");
+    assert!(!text.contains("com.example.SmallDc"), "{text}");
+    assert!(text.contains("Tiny/Cache"), "{text}");
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("Hid 1 app cache under 20.0 kB (") && l.ends_with(" in all).")),
+        "{text}"
+    );
+
+    let out = run(&home, &["scan", "--json"], &[]);
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = json.to_string();
+    assert!(text.contains("com.example.BigDc"), "{text}");
+    assert!(!text.contains("com.example.SmallDc"), "{text}");
+}
+
+#[test]
+fn clean_dry_run_hides_small_app_caches() {
+    let (_dir, home) = home_with_small_app_caches();
+    let out = run(&home, &["clean"], &[]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("Left out 2 app caches"), "{text}");
+    assert!(text.contains("Hid 1 app cache under 20.0 kB"), "{text}");
 }

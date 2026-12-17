@@ -47,8 +47,9 @@ Each folder's owner comes from its name: a bundle id like
 `com.spotify.client` on macOS (matched against running apps) or an app name
 on Linux. An app cache whose owner runs is in use, like a tool cache. App
 caches are never pre-ticked and `--trash` never moves them, because clearing
-one can log you out of its app. Folders macOS won't let the scan read are
-skipped and counted.
+one can log you out of its app. App caches under 10 MB (`app_cache_min`) are
+hidden, with one line saying how many and how much; ones the config adds are
+always listed. Folders macOS won't let the scan read are skipped and counted.
 
 On macOS, Desktop, Documents, and Downloads are protected: the first time a
 scan reaches them in a terminal, `scan` prints one line saying macOS may ask
@@ -75,6 +76,7 @@ dormant_days = 30              # days without changes before a project is dorman
 tool_caches = [                # extra tool caches: the folder and its owner's process name
   { path = "~/.gradle/caches", owner = "gradle" },
 ]
+app_cache_min = "10 MB"        # hide smaller app caches (bytes, or "500 MB")
 app_caches = [                 # extra app caches: the folder and its owner's app or process name
   { path = "~/Library/Application Support/Slack/Cache", owner = "Slack" },
 ]

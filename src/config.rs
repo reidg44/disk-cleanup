@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
+use crate::app_cache::DEFAULT_APP_CACHE_MIN;
 use crate::large_file::{
     DEFAULT_LARGE_FILE_MIN, DEFAULT_STALE_DOWNLOAD_DAYS, DEFAULT_STALE_DOWNLOAD_MIN,
 };
@@ -22,6 +23,7 @@ const KNOWN_KEYS: &[&str] = &[
     "tool_caches",
     "app_caches",
     "large_file_min",
+    "app_cache_min",
     "stale_download_min",
     "stale_download_days",
 ];
@@ -47,6 +49,9 @@ pub struct Config {
     /// Reclaimable size in bytes from which a file under a scan root is a
     /// large file.
     pub large_file_min: u64,
+    /// Reclaimable size in bytes below which an app cache is hidden (unless
+    /// the config's `app_caches` adds it).
+    pub app_cache_min: u64,
     /// Reclaimable size in bytes from which an unopened file in `~/Downloads`
     /// is a large file.
     pub stale_download_min: u64,
@@ -63,6 +68,7 @@ impl Default for Config {
             tool_caches: Vec::new(),
             app_caches: Vec::new(),
             large_file_min: DEFAULT_LARGE_FILE_MIN,
+            app_cache_min: DEFAULT_APP_CACHE_MIN,
             stale_download_min: DEFAULT_STALE_DOWNLOAD_MIN,
             stale_download_days: DEFAULT_STALE_DOWNLOAD_DAYS,
         }
@@ -182,6 +188,7 @@ impl Config {
         )?;
         let size = |key: &str, default| table.get(key).map_or(Ok(default), |v| byte_size(key, v));
         let large_file_min = size("large_file_min", DEFAULT_LARGE_FILE_MIN)?;
+        let app_cache_min = size("app_cache_min", DEFAULT_APP_CACHE_MIN)?;
         let stale_download_min = size("stale_download_min", DEFAULT_STALE_DOWNLOAD_MIN)?;
         let stale_download_days = table
             .get("stale_download_days")
@@ -195,6 +202,7 @@ impl Config {
             tool_caches,
             app_caches,
             large_file_min,
+            app_cache_min,
             stale_download_min,
             stale_download_days,
         })
@@ -462,6 +470,16 @@ mod tests {
     fn large_file_keys_default_and_take_sizes() {
         let config = parse("").unwrap();
         assert_eq!(config.large_file_min, 1_000_000_000);
+        assert_eq!(config.app_cache_min, 10_000_000);
+        assert_eq!(
+            parse("app_cache_min = \"1 MB\"").unwrap().app_cache_min,
+            1_000_000
+        );
+        assert!(
+            parse("app_cache_min = 0")
+                .unwrap_err()
+                .contains("`app_cache_min` must be a size")
+        );
         assert_eq!(config.stale_download_min, 100_000_000);
         assert_eq!(config.stale_download_days, 90);
         let config =
@@ -514,7 +532,7 @@ mod tests {
         let err = parse("dormant = 3").unwrap_err();
         assert!(
             err.contains("`dormant`")
-                && err.contains("`roots`, `excludes`, `dormant_days`, `tool_caches`, `app_caches`, `large_file_min`, `stale_download_min`, `stale_download_days`"),
+                && err.contains("`roots`, `excludes`, `dormant_days`, `tool_caches`, `app_caches`, `large_file_min`, `app_cache_min`, `stale_download_min`, `stale_download_days`"),
             "{err}"
         );
     }

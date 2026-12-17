@@ -6,7 +6,8 @@ use crate::plan::{TrashOutcome, TrashPlan};
 use crate::scan::{Candidate, ClutterKind, ScanReport};
 
 /// One row per candidate (clutter kind, reclaimable size, path), largest first,
-/// then a total. The unreadable note is separate: see [`unreadable_note`].
+/// then a total and, when small app caches were hidden, [`hidden_note`]. The
+/// unreadable note is separate: see [`unreadable_note`].
 #[must_use]
 pub fn render_human(report: &ScanReport) -> String {
     let mut out = String::new();
@@ -20,6 +21,9 @@ pub fn render_human(report: &ScanReport) -> String {
         candidates(count),
         human_size(report.total_reclaimable_size())
     );
+    if let Some(note) = hidden_note(report) {
+        let _ = writeln!(out, "{note}");
+    }
     out
 }
 
@@ -173,6 +177,21 @@ pub fn render_json(report: &ScanReport) -> String {
         "skipped": skipped,
     });
     serde_json::to_string_pretty(&json).expect("candidates serialize")
+}
+
+/// One line saying how many small app caches the scan hid: "Hid N app
+/// caches under <min> (<total> in all)". `None` when it hid none.
+#[must_use]
+pub fn hidden_note(report: &ScanReport) -> Option<String> {
+    let hidden = report.hidden_app_caches;
+    (hidden.count > 0).then(|| {
+        format!(
+            "Hid {} under {} ({} in all).",
+            plural(hidden.count, "app cache", "app caches"),
+            human_size(hidden.min),
+            human_size(hidden.reclaimable_size)
+        )
+    })
 }
 
 /// One line telling the user how many folders the scan couldn't read.

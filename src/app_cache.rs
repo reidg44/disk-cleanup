@@ -13,6 +13,27 @@ use crate::owner::OwnerCheck;
 use crate::scan::{ClutterKind, ScanReport};
 use crate::tool_cache::{CacheLocation, Os, find_caches, os_cache_dir};
 
+/// Default `app_cache_min`: 10 MB.
+pub const DEFAULT_APP_CACHE_MIN: u64 = 10_000_000;
+
+/// Leaves out of `report` the app caches smaller than `min`, in use or not,
+/// and records them in [`ScanReport::hidden_app_caches`]. One at a path in
+/// `always_listed` (the config's `app_caches`) stays, whatever its size.
+pub fn hide_small(report: &mut ScanReport, min: u64, always_listed: &[PathBuf]) {
+    let hidden = &mut report.hidden_app_caches;
+    report.candidates.retain(|c| {
+        let small = c.clutter_kind == ClutterKind::AppCache
+            && c.reclaimable_size < min
+            && !always_listed.contains(&c.path);
+        if small {
+            hidden.count += 1;
+            hidden.reclaimable_size += c.reclaimable_size;
+            hidden.min = min;
+        }
+        !small
+    });
+}
+
 /// The folder that holds app caches, one folder per app: the system's
 /// per-user cache location.
 #[must_use]

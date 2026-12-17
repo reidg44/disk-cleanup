@@ -107,6 +107,31 @@ pub struct ScanReport {
     /// permissions shut the user out (`EACCES`). They count in
     /// [`ScanReport::unreadable`] too.
     pub denied: Vec<PathBuf>,
+    /// App caches left out for being smaller than `app_cache_min`.
+    pub hidden_app_caches: HiddenAppCaches,
+}
+
+/// App caches the scan left out for being small (see
+/// `app_cache::hide_small`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HiddenAppCaches {
+    /// How many were hidden.
+    pub count: usize,
+    /// Their reclaimable sizes added up.
+    pub reclaimable_size: u64,
+    /// The minimum they fell below.
+    pub min: u64,
+}
+
+impl HiddenAppCaches {
+    /// Adds `other`'s hidden app caches to these.
+    pub fn add(&mut self, other: Self) {
+        if other.count > 0 {
+            self.count += other.count;
+            self.reclaimable_size += other.reclaimable_size;
+            self.min = other.min;
+        }
+    }
 }
 
 impl ScanReport {
@@ -144,6 +169,7 @@ impl ScanReport {
         }
         self.unreadable += other.unreadable;
         self.denied.extend(other.denied);
+        self.hidden_app_caches.add(other.hidden_app_caches);
         self.denied.sort();
         self.denied.dedup();
         sort_largest_first(&mut self.candidates);

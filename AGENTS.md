@@ -31,7 +31,7 @@ artifacts, clutter). It deletes user files, so safety comes first.
   prompt (no terminal needed, so it is unit-tested); `src/tool_cache.rs`
   finds tool caches at known locations and holds the shared cache finder
   (`CacheLocation`, `find_caches`); `src/app_cache.rs` lists app caches, one
-  per folder in the OS cache location; `src/owner.rs` decides whether
+  per folder in the OS cache location, and hides ones under `app_cache_min`; `src/owner.rs` decides whether
   their owner is running (`ps`, plus `lsappinfo` on macOS for app names and
   bundle ids; `OwnerCheck`, faked in tests); `src/trash.rs` is
   the only code that moves anything

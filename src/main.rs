@@ -9,10 +9,10 @@ use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
     Candidate, Config, Excludes, History, IfMissing, Os, PERMISSION_NOTICE, Picker,
     RunningProcesses, ScanReport, SystemTrash, app_cache_root, app_caches_in, default_config_path,
-    default_history_path, find_app_caches, find_tool_caches, find_unopened_downloads,
-    known_tool_caches, notice_marker, notice_once, offer_access, open_full_disk_access, plan,
-    reads_protected, render_denied, render_dry_run, render_human, render_json, render_outcome,
-    run_picker, scan_all, trash_candidates, unreadable_note,
+    default_history_path, find_app_caches, find_tool_caches, find_unopened_downloads, hidden_note,
+    hide_small_app_caches, known_tool_caches, notice_marker, notice_once, offer_access,
+    open_full_disk_access, plan, reads_protected, render_denied, render_dry_run, render_human,
+    render_json, render_outcome, run_picker, scan_all, trash_candidates, unreadable_note,
 };
 
 /// Find and reclaim disk space from caches, build artifacts, and other clutter.
@@ -150,13 +150,18 @@ enum Mode {
 fn run_clean(setup: &Setup, roots: &RootArgs, mode: Mode) -> Result<ExitCode, String> {
     let report = scan(setup, roots)?;
     let unreadable = report.unreadable;
+    let hidden = hidden_note(&report);
     let days = setup.config.dormant_days;
     let plan = plan(report, &setup.excludes, days_ago(days));
     let exit = match mode {
-        Mode::Picker => pick_and_trash(setup, Picker::new(plan))?,
+        Mode::Picker => {
+            print_note(hidden.as_deref());
+            pick_and_trash(setup, Picker::new(plan))?
+        }
         Mode::Trash => trash_and_report(setup, plan.to_trash),
         Mode::DryRun => {
             print!("{}", render_dry_run(&plan, days));
+            print_note(hidden.as_deref());
             ExitCode::SUCCESS
         }
     };
@@ -286,6 +291,11 @@ fn scan(setup: &Setup, roots: &RootArgs) -> Result<ScanReport, String> {
     app_caches.merge(skipped_root);
     let mut cache_folders = folders(&tool_caches);
     cache_folders.extend(folders(&app_caches));
+    // Hide small app caches only now, so what they hold is still dropped
+    // from the other candidates.
+    let config_app_caches: Vec<PathBuf> =
+        config.app_caches.iter().map(|c| c.path.clone()).collect();
+    hide_small_app_caches(&mut app_caches, config.app_cache_min, &config_app_caches);
     report.drop_inside_caches(&cache_folders);
     report.merge(tool_caches);
     report.merge(app_caches);
@@ -302,6 +312,13 @@ fn days_ago(days: u64) -> SystemTime {
     SystemTime::now()
         .checked_sub(Duration::from_hours(days.saturating_mul(24)))
         .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// Prints `note` on stdout, if there is one.
+fn print_note(note: Option<&str>) {
+    if let Some(note) = note {
+        println!("{note}");
+    }
 }
 
 /// The candidates on stdout, then the unreadable note on stderr.
