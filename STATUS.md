@@ -3,10 +3,9 @@
 ## Resume here
 
 v1 (#1) is done, and so are #12 (Linux app-cache owner map) and #21 (the
-picker's key-driven state model). `clean` now opens the full-screen picker
-(#22, `src/tui.rs`). #22 stays open until Reid's hand check in Terminal.app
-and iTerm (the list is on the ticket). Next ticket: #23 (Ctrl-C while
-trashing). The TUI was planned in the wayfinder map #15: ratatui (#16),
+picker's key-driven state model) and #22 (`clean` opens the full-screen
+picker, `src/tui.rs`; hand-checked in Terminal.app and iTerm). Next ticket:
+#23 (Ctrl-C while trashing). The TUI was planned in the wayfinder map #15: ratatui (#16),
 scope and keys (#17), layout A+ (#18; prototype on branch
 `prototype/18-tui-layout`, never merged), testing (#19) and the confirm
 step (#20).
