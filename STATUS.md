@@ -7,7 +7,8 @@ process names). A full-screen TUI picker is planned in
 the wayfinder map #15, and every decision on it is made: ratatui +
 crossterm (#16), scope and keys (#17), layout A+ (#18; prototype on
 branch `prototype/18-tui-layout`, never merged), testing (#19) and the
-confirm step (#20). Next on the map: split it into build tickets.
+confirm step (#20). Build tickets: #21 (state model), #22 (full-screen
+picker, blocked by #21), #23 (Ctrl-C while trashing).
 
 ## Where things stand
 
