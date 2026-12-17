@@ -4,10 +4,9 @@
 
 v1 (#1) is done. Next ticket: #12 (Linux: map app-cache folder names to
 process names). A full-screen TUI picker is planned in
-the wayfinder map #15: ratatui + crossterm (#16) and the picker's scope
-and keys (#17) are decided. Open decisions: #18 (layout prototype), #19
-(testing without a terminal), #20 (confirm step). Untriaged:
-#12 (Linux app-cache owner names), #13 (atime on macOS).
+the wayfinder map #15: ratatui + crossterm (#16), the picker's scope
+and keys (#17), testing (#19) and the confirm step (#20) are decided.
+Open decision: #18 (layout prototype); build tickets follow it.
 
 ## Where things stand
 
