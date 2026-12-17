@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use crate::plan::{TrashOutcome, TrashPlan};
 use crate::restore::RestoreOutcome;
 use crate::scan::{Candidate, ClutterKind, ScanReport};
+use crate::untrashable::Untrashable;
 
 /// One row per candidate (clutter kind, reclaimable size, path), largest first,
 /// then a total and, when small app caches were hidden, [`hidden_note`]. The
@@ -234,15 +235,22 @@ pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
 }
 
 /// The scan as JSON: `{"candidates": [...], "skipped": [...], "free_space":
-/// N}`. Each candidate has `clutter_kind`, `path`, `reclaimable_size`,
-/// `in_use`, and `owners` when it has any; `skipped` lists the folders the OS
-/// refused to let the scan read; `free_space` is the home disk's free space in
-/// bytes, or `null` when it couldn't be read.
+/// N, "untrashable": [...]}`. Each candidate has `clutter_kind`, `path`,
+/// `reclaimable_size`, `in_use`, and `owners` when it has any; `skipped`
+/// lists the folders the OS refused to let the scan read; `free_space` is the
+/// home disk's free space in bytes, or `null` when it couldn't be read;
+/// `untrashable` lists the untrashable space, each with a `kind`
+/// (`docker_disk_image` with `path` and `disk_size`, or
+/// `local_snapshots` with `count`).
 ///
 /// # Panics
 /// Never in practice: candidates hold only strings and integers.
 #[must_use]
-pub fn render_json(report: &ScanReport, free_space: Option<u64>) -> String {
+pub fn render_json(
+    report: &ScanReport,
+    free_space: Option<u64>,
+    untrashable: &[Untrashable],
+) -> String {
     let skipped: Vec<String> = report
         .denied
         .iter()
@@ -252,8 +260,35 @@ pub fn render_json(report: &ScanReport, free_space: Option<u64>) -> String {
         "candidates": report.candidates,
         "skipped": skipped,
         "free_space": free_space,
+        "untrashable": untrashable,
     });
     serde_json::to_string_pretty(&json).expect("candidates serialize")
+}
+
+/// The section after `scan`'s results listing untrashable space, one line
+/// each with how to reclaim it. `None` when there is none.
+#[must_use]
+pub fn render_untrashable(untrashable: &[Untrashable]) -> Option<String> {
+    if untrashable.is_empty() {
+        return None;
+    }
+    let mut out = String::from("Space disk-cleanup can't trash:\n");
+    for space in untrashable {
+        let _ = match space {
+            Untrashable::DockerDiskImage { path, disk_size } => writeln!(
+                out,
+                "  Docker disk image {} at {}. Reclaim it through Docker: `docker system prune`, or Docker Desktop's settings.",
+                human_size(*disk_size),
+                path.display()
+            ),
+            Untrashable::LocalSnapshots { count } => writeln!(
+                out,
+                "  {}. macOS deletes local snapshots on its own when space runs low, or `tmutil` can delete them sooner (see `man tmutil`).",
+                plural(*count, "APFS local snapshot", "APFS local snapshots")
+            ),
+        };
+    }
+    Some(out)
 }
 
 /// One line with the home disk's free space: "Free space on your home disk:
@@ -362,12 +397,44 @@ mod tests {
     fn json_has_free_space_in_bytes_beside_the_old_fields() {
         let report = ScanReport::default();
         let json: serde_json::Value =
-            serde_json::from_str(&render_json(&report, Some(12_345))).unwrap();
+            serde_json::from_str(&render_json(&report, Some(12_345), &[])).unwrap();
         assert_eq!(json["free_space"], 12_345);
         assert_eq!(json["candidates"], serde_json::json!([]));
         assert_eq!(json["skipped"], serde_json::json!([]));
-        let json: serde_json::Value = serde_json::from_str(&render_json(&report, None)).unwrap();
+        assert_eq!(json["untrashable"], serde_json::json!([]));
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&report, None, &[])).unwrap();
         assert_eq!(json["free_space"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn json_lists_untrashable_space_apart_from_candidates() {
+        let untrashable = [
+            Untrashable::DockerDiskImage {
+                path: "/h/Docker.raw".into(),
+                disk_size: 7,
+            },
+            Untrashable::LocalSnapshots { count: 2 },
+        ];
+        let json: serde_json::Value =
+            serde_json::from_str(&render_json(&ScanReport::default(), None, &untrashable)).unwrap();
+        assert_eq!(json["candidates"], serde_json::json!([]));
+        assert_eq!(json["untrashable"][0]["kind"], "docker_disk_image");
+        assert_eq!(json["untrashable"][1]["count"], 2);
+    }
+
+    #[test]
+    fn untrashable_section_only_when_some_is_found() {
+        assert_eq!(render_untrashable(&[]), None);
+        let section = render_untrashable(&[
+            Untrashable::DockerDiskImage {
+                path: "/h/Docker.raw".into(),
+                disk_size: 15_100_000_000,
+            },
+            Untrashable::LocalSnapshots { count: 1 },
+        ])
+        .unwrap();
+        insta::assert_snapshot!(section);
     }
 
     #[test]

@@ -46,7 +46,9 @@ row can't be ticked), driven by
   `src/restore.rs` moves trashed candidates back (`restore`), by rename only;
   `src/permission.rs` is the macOS permission notice, the denied-folder
   list, and the Full Disk Access offer (line-based, unit-tested);
-  `src/reclaimable.rs` measures reclaimable size; `src/progress.rs` is the
+  `src/reclaimable.rs` measures reclaimable size; `src/untrashable.rs`
+  finds untrashable space (macOS: Docker's disk image, `tmutil
+  listlocalsnapshots /`), which only `scan` reads and is never a candidate; `src/progress.rs` is the
   scan's progress line (a thread-local `Progress` sink set with
   `with_progress`; the scan calls `progress::phase`/`folder`); `src/report.rs` renders
   human/JSON output; `src/main.rs` is the clap CLI.
@@ -77,6 +79,9 @@ row can't be ticked), driven by
 - A denied folder is `EPERM` only (`scan::is_os_refusal`). `chmod 000`
   gives `EACCES`, so CLI tests fake macOS privacy protection with
   `tests/common::run_denying` (`sandbox-exec`).
+- `tests/common::run` puts `tests/fakes` first on `PATH` (a fake `tmutil`),
+  so no CLI test reads the real snapshots. A new external command the scan
+  runs needs a fake there too.
 - Never assume an owner isn't running in a CLI test: `cargo` runs the tests
   and this machine runs `npm` and `bun` all day. CLI tests use config-added
   tool caches with made-up owners; built-in ones go through a fake

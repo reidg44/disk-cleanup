@@ -39,9 +39,17 @@ pub fn run_denying(home: &Path, denied: &[&Path], args: &[&str]) -> Output {
 }
 
 /// Runs `cmd` with `HOME` at `home` and `env`, after clearing the variables
-/// that would reach real config, Trash, history, or tool caches.
+/// that would reach real config, Trash, history, or tool caches. `tests/fakes`
+/// goes first on `PATH`, so its fake `tmutil` answers instead of the real one.
 fn run_command(mut cmd: Command, home: &Path, env: &[(&str, &Path)]) -> Output {
+    let fakes = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths(std::iter::once(fakes).chain(std::env::split_paths(&path))).unwrap();
     cmd.env("HOME", home)
+        .env("PATH", path)
+        .env_remove("FAKE_TMUTIL_SNAPSHOTS")
+        .env_remove("FAKE_TMUTIL_LOG")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_STATE_HOME");

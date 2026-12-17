@@ -73,6 +73,14 @@ The space the user gets back after trashing it and emptying the Trash, so a
 hardlinked file counts only when every link to it sits inside the candidate.
 _Avoid_: size, apparent size, file size
 
+**Untrashable space**:
+Disk space that `scan` shows on macOS but that the tool never trashes, because
+another program manages it: Docker Desktop's disk image and APFS local
+snapshots. It is not clutter and never a candidate; `scan` only says how to
+reclaim it (through Docker, or `tmutil`), and gives Docker's image its
+disk size, not a reclaimable size. Listed under `untrashable` in JSON.
+_Avoid_: system data, hidden space, other clutter
+
 ## Workflow
 
 **Scan**:

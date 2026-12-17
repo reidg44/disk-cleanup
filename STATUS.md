@@ -5,9 +5,10 @@
 v1 (#1), the full-screen picker (map #15), the silent picker trash (#26),
 the Go, pnpm, yarn, and Xcode DerivedData tool caches (#27), six more
 build artifact folders (#28), the free-space lines (#29), the restore
-picker (#30), `x` to exclude a row from the picker (#31), and the scan
-timing study (#32) are done. Next: #33 (Docker's disk image and APFS
-local snapshots), then #36 (scan on several threads).
+picker (#30), `x` to exclude a row from the picker (#31), the scan
+timing study (#32), and untrashable space (#33: Docker's disk image, APFS
+local snapshots) are done. Next: #36 (scan on several threads); run
+`/next-ticket`.
 
 ## Where things stand
 
@@ -60,6 +61,13 @@ local snapshots), then #36 (scan on several threads).
 - v1 plan: parent issue #1.
 
 ## Notes for the next slices
+
+- Untrashable space (#33): `src/untrashable.rs`, read only by `scan`
+  (`untrashable` in `src/main.rs`, macOS only) and rendered by
+  `report::render_untrashable` after the total. Docker's image is looked
+  for at its default path only (`DOCKER_DISK_IMAGES`); a custom disk image
+  location in Docker Desktop isn't read. iOS backups and simulators are
+  later tickets.
 
 - `x` in `clean`'s picker (#31): `Screen` opens the exclude prompt and
   returns `Outcome::Exclude(path)`; `tui::event_loop` calls the `exclude`

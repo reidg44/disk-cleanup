@@ -9,12 +9,13 @@ use std::time::{Duration, SystemTime};
 use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
     Candidate, Config, Excludes, History, HistoryEntry, IfMissing, Os, PERMISSION_NOTICE, Picker,
-    RunningProcesses, ScanReport, StopOnCtrlC, SystemTrash, TerminalProgress, Which, add_exclude,
-    app_cache_root, app_caches_in, default_config_path, default_history_path, find_app_caches,
-    find_tool_caches, find_unopened_downloads, free_after_trash_line, free_space_line, hidden_note,
-    hide_small_app_caches, home_trash_items, known_tool_caches, notice_marker, notice_once,
-    offer_access, open_full_disk_access, plan, reads_protected, render_denied, render_dry_run,
-    render_human, render_json, render_outcome, render_restore, restorable, restore, scan_all,
+    RunningProcesses, ScanReport, StopOnCtrlC, SystemTrash, TerminalProgress, Untrashable, Which,
+    add_exclude, app_cache_root, app_caches_in, default_config_path, default_history_path,
+    find_app_caches, find_tool_caches, find_unopened_downloads, find_untrashable,
+    free_after_trash_line, free_space_line, hidden_note, hide_small_app_caches, home_trash_items,
+    known_tool_caches, list_local_snapshots, notice_marker, notice_once, offer_access,
+    open_full_disk_access, plan, reads_protected, render_denied, render_dry_run, render_human,
+    render_json, render_outcome, render_restore, render_untrashable, restorable, restore, scan_all,
     trash_candidates, unreadable_note, with_progress,
 };
 
@@ -120,7 +121,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Scan { roots, json } => {
             let report = scan(&setup, &roots, !json)?;
             if json {
-                println!("{}", render_json(&report, free_space(&setup.home)));
+                println!(
+                    "{}",
+                    render_json(&report, free_space(&setup.home), &untrashable(&setup.home))
+                );
                 print_unreadable_note(&report);
             } else {
                 print_human(&report, &setup.home);
@@ -472,10 +476,23 @@ fn print_free_space(home: &Path) {
     }
 }
 
-/// The candidates and the home disk's free space on stdout, then the
-/// unreadable note on stderr.
+/// Untrashable space (macOS only): Docker Desktop's disk image under `home`
+/// and the APFS local snapshots. Only `scan` reads it; `clean` never does,
+/// so none of it can reach the picker or the Trash.
+fn untrashable(home: &Path) -> Vec<Untrashable> {
+    if Os::current() != Os::MacOs {
+        return Vec::new();
+    }
+    find_untrashable(home, list_local_snapshots().as_deref())
+}
+
+/// `scan`'s candidates, its untrashable space, and the home disk's free
+/// space on stdout, then the unreadable note on stderr.
 fn print_human(report: &ScanReport, home: &Path) {
     print!("{}", render_human(report));
+    if let Some(section) = render_untrashable(&untrashable(home)) {
+        print!("{section}");
+    }
     print_free_space(home);
     print_unreadable_note(report);
 }

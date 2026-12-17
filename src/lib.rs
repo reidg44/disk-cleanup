@@ -23,6 +23,7 @@ mod scan;
 mod tool_cache;
 mod trash;
 pub mod tui;
+mod untrashable;
 mod xdg;
 
 pub use app_cache::{
@@ -52,7 +53,7 @@ pub use plan::{TrashOutcome, TrashPlan, plan, trash_candidates};
 pub use progress::{Phase, Progress, TerminalProgress, render_progress, with_progress};
 pub use report::{
     free_after_trash_line, free_space_line, hidden_note, render_dry_run, render_human, render_json,
-    render_outcome, render_restore, unreadable_note,
+    render_outcome, render_restore, render_untrashable, unreadable_note,
 };
 pub use restore::{
     Restorability, Restorable, RestoreOutcome, Restored, Which, restorable, restore,
@@ -62,3 +63,6 @@ pub use tool_cache::{
     CacheLocation, Os, TOOL_CACHE_VARS, find as find_tool_caches, known as known_tool_caches,
 };
 pub use trash::{SystemTrash, TrashError, Trasher, home_trash_items};
+pub use untrashable::{
+    DOCKER_DISK_IMAGES, Untrashable, find as find_untrashable, list_local_snapshots,
+};

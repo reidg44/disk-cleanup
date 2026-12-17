@@ -11,7 +11,7 @@ files; `clean` lets you pick which to move to the Trash.
 ```bash
 disk-cleanup scan                  # build artifacts under your home folder, and tool caches
 disk-cleanup scan --root ~/code    # scan another folder for this run
-disk-cleanup scan --json           # {"candidates": [...], "skipped": [denied folders], "free_space": bytes}
+disk-cleanup scan --json           # {"candidates": [...], "skipped": [denied folders], "free_space": bytes, "untrashable": [...]}
 disk-cleanup clean                 # pick what to trash (in a terminal)
 disk-cleanup clean --no-picker     # dry run: what --trash would move
 disk-cleanup clean --trash         # skip the picker, trash what would be pre-ticked
@@ -128,6 +128,26 @@ Access and to rescan. `clean` lists them too, and in the picker's terminal
 makes the same offers before the picker opens, so a rescan feeds the picker. A terminal gets Full Disk Access only after you quit and
 reopen it. Piped, or with `--json`, it never asks; the folders go in the output
 (`skipped` in JSON).
+
+On macOS, `scan` ends its results with space it can't trash, because
+another program manages it: Docker Desktop's disk image (the space it takes
+on disk; reclaim it through Docker, with `docker system prune` or Docker
+Desktop's Settings) and APFS local snapshots (how many `tmutil
+listlocalsnapshots /` lists; macOS deletes them on its own when space runs
+low, or `tmutil` deletes them sooner). Each line says how to reclaim it.
+Whatever isn't there is left out, and with neither there is no section. These are never candidates: the
+picker, `clean --trash`, and `clean`'s dry run never see them, and `scan`
+only reads them (it runs `tmutil listlocalsnapshots /` and nothing else).
+JSON lists them under `untrashable`, each with a `kind`: `docker_disk_image`
+(`path`, `disk_size`) or `local_snapshots` (`count`).
+
+```text
+Total: 12 candidates, 46.0 GB reclaimable
+Space disk-cleanup can't trash:
+  Docker disk image 15.1 GB at ~/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw. Reclaim it through Docker: …
+  3 APFS local snapshots. macOS deletes local snapshots on its own when space runs low, …
+Free space on your home disk: 12.0 GB.
+```
 
 `scan` changes nothing on disk. Its search for build artifacts never enters
 `~/Library`, the Trash, or cloud-sync folders, and it never follows symlinks.

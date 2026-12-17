@@ -1,0 +1,16 @@
+#!/bin/sh
+# Fake `tmutil` that tests/common puts first on PATH, so no test reads the
+# real APFS local snapshots. Prints the header, then the file
+# $FAKE_TMUTIL_SNAPSHOTS names (one snapshot per line), if set. Each call's
+# arguments go to $FAKE_TMUTIL_LOG, if set. Anything but
+# `listlocalsnapshots /` fails.
+if [ -n "$FAKE_TMUTIL_LOG" ]; then
+    echo "$*" >> "$FAKE_TMUTIL_LOG"
+fi
+if [ "$1" != listlocalsnapshots ] || [ "$2" != / ] || [ $# -ne 2 ]; then
+    exit 1
+fi
+echo "Snapshots for disk /:"
+if [ -n "$FAKE_TMUTIL_SNAPSHOTS" ]; then
+    cat "$FAKE_TMUTIL_SNAPSHOTS"
+fi

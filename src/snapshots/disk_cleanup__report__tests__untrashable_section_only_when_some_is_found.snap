@@ -1,0 +1,7 @@
+---
+source: src/report.rs
+expression: section
+---
+Space disk-cleanup can't trash:
+  Docker disk image 15.1 GB at /h/Docker.raw. Reclaim it through Docker: `docker system prune`, or Docker Desktop's settings.
+  1 APFS local snapshot. macOS deletes local snapshots on its own when space runs low, or `tmutil` can delete them sooner (see `man tmutil`).
