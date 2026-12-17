@@ -5,8 +5,9 @@
 v1 (#1), the full-screen picker (map #15), the silent picker trash (#26),
 the Go, pnpm, yarn, and Xcode DerivedData tool caches (#27), six more
 build artifact folders (#28), the free-space lines (#29), the restore
-picker (#30), and `x` to exclude a row from the picker (#31) are done.
-Next: #32 (measure where the scan's time goes), then #33.
+picker (#30), `x` to exclude a row from the picker (#31), and the scan
+timing study (#32) are done. Next: #33 (Docker's disk image and APFS
+local snapshots), then #36 (scan on several threads).
 
 ## Where things stand
 
@@ -133,8 +134,9 @@ Next: #32 (measure where the scan's time goes), then #33.
   the progress line falls back to 80 columns. `clean` on the real home
   stops at the Full Disk Access question before the picker, so drive the
   picker in a pty with a temp HOME.
-- A scan of `~/projects` plus `~/Downloads` takes about 25 s in a debug
-  build; app caches add about 10 s.
+- Where a home scan's time goes, and the 3x parallel prototype: #32's
+  comment. Time scans back to back, old and new build interleaved: another
+  session's simulator tests can double a run (check `uptime` first).
 
 ## Suggested skills
 
