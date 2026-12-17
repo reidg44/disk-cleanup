@@ -116,6 +116,66 @@ pub fn restore(
     outcome
 }
 
+/// Whether a candidate the history lists can be put back now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restorability {
+    /// It is in the Trash and nothing is at its path.
+    Ready,
+    /// Something is at its path now, so it stays in the Trash.
+    PathTaken,
+    /// It is no longer in the Trash (emptied, or already put back).
+    NotInTrash,
+    /// More than one item in the Trash could be it.
+    Ambiguous,
+}
+
+/// One candidate the history lists (its latest entry) and whether it can be
+/// put back now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restorable {
+    /// The candidate's latest history entry.
+    pub entry: HistoryEntry,
+    /// Whether it can be put back now.
+    pub state: Restorability,
+}
+
+/// Every candidate the history lists, by its latest entry, oldest first,
+/// with whether it can be put back now: a dry run of restoring them all, so
+/// nothing moves. The second value is why the Trash couldn't be listed (see
+/// [`RestoreOutcome::trash_unreadable`]); the entries that needed it are left
+/// out.
+#[must_use]
+pub fn restorable(
+    entries: &[HistoryEntry],
+    trash_items: &Path,
+) -> (Vec<Restorable>, Option<String>) {
+    let outcome = restore(entries, &Which::All, trash_items, true);
+    let mut states: HashMap<&Path, Restorability> = HashMap::new();
+    for item in &outcome.restored {
+        states.insert(&item.path, Restorability::Ready);
+    }
+    for item in &outcome.already_there {
+        states.insert(&item.path, Restorability::PathTaken);
+    }
+    for path in &outcome.not_in_trash {
+        states.insert(path, Restorability::NotInTrash);
+    }
+    for path in &outcome.ambiguous {
+        states.insert(path, Restorability::Ambiguous);
+    }
+    let items = select(entries, &Which::All, &mut Vec::new())
+        .into_iter()
+        .filter_map(|entry| {
+            let state = *states.get(entry.path.as_path())?;
+            Some(Restorable {
+                entry: entry.clone(),
+                state,
+            })
+        })
+        .collect();
+    (items, outcome.trash_unreadable)
+}
+
 /// The entries `which` picks, the latest per path, oldest first. Paths the
 /// history doesn't list go to `not_in_history`.
 fn select<'a>(
@@ -317,6 +377,43 @@ mod tests {
         assert!(!old.exists());
         assert!(trash.join("target").is_dir());
         assert!(!outcome.had_errors());
+    }
+
+    #[test]
+    fn restorable_says_what_can_go_back_and_moves_nothing() {
+        let dir = TempDir::new().unwrap();
+        let trash = dir.path().join("Trash");
+        let ready = dir.path().join("a/target");
+        let taken = dir.path().join("b/target");
+        let gone = dir.path().join("c/target");
+        folder(&trash.join("target"), 10);
+        folder(&trash.join("target 2"), 10);
+        folder(&taken, 5);
+        let entries = [
+            // An older entry for the same path: only the latest counts.
+            entry(&ready, 1, "t0", Some(&trash.join("old"))),
+            entry(&ready, 1, "t1", Some(&trash.join("target"))),
+            entry(&taken, 1, "t1", Some(&trash.join("target 2"))),
+            entry(&gone, 1, "t2", Some(&trash.join("emptied"))),
+        ];
+
+        let (items, unreadable) = restorable(&entries, &trash);
+
+        let states: Vec<(&Path, &str, Restorability)> = items
+            .iter()
+            .map(|r| (r.entry.path.as_path(), r.entry.time.as_str(), r.state))
+            .collect();
+        assert_eq!(
+            states,
+            vec![
+                (ready.as_path(), "t1", Restorability::Ready),
+                (taken.as_path(), "t1", Restorability::PathTaken),
+                (gone.as_path(), "t2", Restorability::NotInTrash),
+            ]
+        );
+        assert_eq!(unreadable, None);
+        assert!(!ready.exists(), "nothing moved");
+        assert!(trash.join("target/f").is_file());
     }
 
     #[test]

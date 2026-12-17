@@ -43,7 +43,8 @@ pub use permission::{
     open_full_disk_access, reads_protected, render_denied,
 };
 pub use picker::{
-    Action, Entry, GroupStats, IN_USE_MESSAGE, Key, NOTHING_TICKED_MESSAGE, Picker, Refusal, Row,
+    AMBIGUOUS, Action, Entry, Group, GroupStats, IN_USE, IN_USE_MESSAGE, Key, Lock, NOT_IN_TRASH,
+    NOTHING_TICKED_MESSAGE, PATH_TAKEN, Picker, Purpose, Refusal, Row,
 };
 pub use plan::{TrashOutcome, TrashPlan, plan, trash_candidates};
 pub use progress::{Phase, Progress, TerminalProgress, render_progress, with_progress};
@@ -51,7 +52,9 @@ pub use report::{
     free_after_trash_line, free_space_line, hidden_note, render_dry_run, render_human, render_json,
     render_outcome, render_restore, unreadable_note,
 };
-pub use restore::{RestoreOutcome, Restored, Which, restore};
+pub use restore::{
+    Restorability, Restorable, RestoreOutcome, Restored, Which, restorable, restore,
+};
 pub use scan::{Candidate, ClutterKind, HiddenAppCaches, ScanReport, scan, scan_all};
 pub use tool_cache::{
     CacheLocation, Os, TOOL_CACHE_VARS, find as find_tool_caches, known as known_tool_caches,

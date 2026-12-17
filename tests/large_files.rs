@@ -10,8 +10,9 @@ use std::sync::atomic::AtomicBool;
 use std::cell::RefCell;
 
 use disk_cleanup::{
-    Candidate, ClutterKind, Entry, Excludes, History, OwnerCheck, Picker, ScanReport, TrashError,
-    TrashPlan, Trasher, find_unopened_downloads, plan, render_dry_run, scan_all, trash_candidates,
+    Candidate, ClutterKind, Entry, Excludes, Group, History, OwnerCheck, Picker, ScanReport,
+    TrashError, TrashPlan, Trasher, find_unopened_downloads, plan, render_dry_run, scan_all,
+    trash_candidates,
 };
 use tempfile::TempDir;
 
@@ -218,9 +219,9 @@ fn the_picker_shows_large_files_last_in_a_not_rebuildable_section() {
     assert_eq!(
         picker.visible(),
         vec![
-            Entry::Header(ClutterKind::BuildArtifact),
+            Entry::Header(Group::Kind(ClutterKind::BuildArtifact)),
             Entry::Row(0),
-            Entry::Header(ClutterKind::LargeFile),
+            Entry::Header(Group::Kind(ClutterKind::LargeFile)),
             Entry::Row(1),
             Entry::Row(2),
         ]

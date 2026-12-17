@@ -1,0 +1,22 @@
+---
+source: src/tui.rs
+expression: "render(&help, 64, 18).backend()"
+---
+" disk-cleanup restore   Ticked: 1 · 9.0 kB                      "
+"┌ C┌ Help ──────────────────────────────────────────────────┐──┐"
+"│▾ │ What the colors mean                                   │kB│"
+"│  │  Build artifacts  Tool caches  App caches  Large files │  │"
+"│  │   1.2 GB  1 GB or more                                 │  │"
+"│▾ │  12.4 GB  10 GB or more                                │  │"
+"│  │  [x]      ticked: put back when you confirm            │  │"
+"│  │  [ ]      not ticked                                   │  │"
+"│  │  [-] taken   can't go back; Details says why           │  │"
+"│  │  cursor   the row the keys act on                      │  │"
+"│  │                                                        │  │"
+"└──│ Keys                                                   │──┘"
+"┌ D│  ↑↓ move  ←→ fold  Space tick  a all  n none           │──┐"
+"│Tr│  / filter  Enter restore…  q quit  h this help         │  │"
+"│1/│                                                        │  │"
+"│Sp│ Any key closes this.                                   │ke│"
+"└──└────────────────────────────────────────────────────────┘──┘"
+"↑↓←→ move · Space tick · a n · / filter · Enter · q · h help    "

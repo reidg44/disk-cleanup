@@ -4,8 +4,9 @@
 
 v1 (#1), the full-screen picker (map #15), the silent picker trash (#26),
 the Go, pnpm, yarn, and Xcode DerivedData tool caches (#27), six more
-build artifact folders (#28), and the free-space lines (#29) are done.
-Next: #30 (pick what to restore in the picker); #31-#33 are ready after it.
+build artifact folders (#28), the free-space lines (#29), and the restore
+picker (#30) are done. Next: #31 (keep a candidate out of every scan from
+the picker); #32 and #33 are ready after it.
 
 ## Where things stand
 
@@ -58,6 +59,15 @@ Next: #30 (pick what to restore in the picker); #31-#33 are ready after it.
 - v1 plan: parent issue #1.
 
 ## Notes for the next slices
+
+- The restore picker (#30): `restore` with no args in a terminal runs
+  `pick_and_restore` (`src/main.rs`). `restore::restorable` classifies each
+  history path by a dry-run `restore`; `Picker::for_restore` groups by run
+  (`Group::Run`, newest 0) and locks rows that can't go back (`Lock`:
+  `PATH_TAKEN`, `NOT_IN_TRASH`, `AMBIGUOUS`; `clean` uses `IN_USE`).
+  `Purpose` switches the title, hints, dialog, and help wording. Confirming
+  calls `restore` with `Which::Paths`, so its never-overwrite checks still
+  apply. The hint line picks the wide form only when it fits.
 
 - Free space (#29) is the home disk's `fs4::available_space` (`f_bavail`,
   matches `df`), read in `src/main.rs` (`free_space`) and rendered by

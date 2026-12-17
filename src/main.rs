@@ -8,14 +8,14 @@ use std::time::{Duration, SystemTime};
 
 use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
-    Candidate, Config, Excludes, History, IfMissing, Os, PERMISSION_NOTICE, Picker,
+    Candidate, Config, Excludes, History, HistoryEntry, IfMissing, Os, PERMISSION_NOTICE, Picker,
     RunningProcesses, ScanReport, StopOnCtrlC, SystemTrash, TerminalProgress, Which,
     app_cache_root, app_caches_in, default_config_path, default_history_path, find_app_caches,
     find_tool_caches, find_unopened_downloads, free_after_trash_line, free_space_line, hidden_note,
     hide_small_app_caches, home_trash_items, known_tool_caches, notice_marker, notice_once,
     offer_access, open_full_disk_access, plan, reads_protected, render_denied, render_dry_run,
-    render_human, render_json, render_outcome, render_restore, restore, scan_all, trash_candidates,
-    unreadable_note, with_progress,
+    render_human, render_json, render_outcome, render_restore, restorable, restore, scan_all,
+    trash_candidates, unreadable_note, with_progress,
 };
 
 /// Find and reclaim disk space from caches, build artifacts, and other clutter.
@@ -178,8 +178,42 @@ fn run_restore(
         .map_err(|e| format!("can't read {}: {e}", history.file().display()))?;
     let data_home = std::env::var_os("XDG_DATA_HOME");
     let trash_items = home_trash_items(&setup.home, data_home.as_deref());
+    // In a terminal, a bare `restore` lets the user pick; piped, it puts
+    // back the last run.
+    if which == Which::LastRun && !dry_run && interactive() {
+        return pick_and_restore(&entries, &trash_items);
+    }
     let outcome = restore(&entries, &which, &trash_items, dry_run);
     print!("{}", render_restore(&outcome, dry_run));
+    Ok(if outcome.had_errors() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+/// Opens the restore picker over what the history lists and puts back what
+/// the user confirms, by rename only and never onto anything. Anything but a
+/// yes restores nothing.
+fn pick_and_restore(entries: &[HistoryEntry], trash_items: &Path) -> Result<ExitCode, String> {
+    let (items, unreadable) = restorable(entries, trash_items);
+    if let Some(why) = unreadable {
+        eprintln!(
+            "Couldn't look in the Trash ({why}), so older candidates aren't listed. On macOS, give your terminal Full Disk Access and run restore again."
+        );
+    }
+    let picker = Picker::for_restore(items);
+    if picker.is_empty() {
+        println!("Nothing to restore.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Some(chosen) = disk_cleanup::tui::run(picker).map_err(|e| e.to_string())? else {
+        println!("Nothing was restored.");
+        return Ok(ExitCode::SUCCESS);
+    };
+    let paths = chosen.into_iter().map(|c| c.path).collect();
+    let outcome = restore(entries, &Which::Paths(paths), trash_items, false);
+    print!("{}", render_restore(&outcome, false));
     Ok(if outcome.had_errors() {
         ExitCode::FAILURE
     } else {

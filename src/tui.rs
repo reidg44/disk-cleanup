@@ -20,7 +20,7 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
-use crate::picker::{Action, Entry, Key, Picker, Row};
+use crate::picker::{Action, Entry, Group, Key, Picker, Purpose, Row};
 use crate::report::{candidates, human_size};
 use crate::scan::{Candidate, ClutterKind};
 
@@ -66,9 +66,10 @@ pub fn to_key(event: &KeyEvent) -> Option<Key> {
 pub enum Outcome {
     /// Keep going.
     Continue,
-    /// The user answered `y` in the confirm dialog: trash these.
-    Trash(Vec<Candidate>),
-    /// Leave without trashing anything.
+    /// The user answered `y` in the confirm dialog: trash (or restore)
+    /// these.
+    Chosen(Vec<Candidate>),
+    /// Leave without trashing or restoring anything.
     Quit,
 }
 
@@ -132,7 +133,7 @@ impl Screen {
         }
         if self.confirming {
             match key {
-                Key::Char('y' | 'Y') => return Outcome::Trash(self.picker.ticked()),
+                Key::Char('y' | 'Y') => return Outcome::Chosen(self.picker.ticked()),
                 Key::Char('n' | 'N') | Key::Esc | Key::Enter => self.confirming = false,
                 Key::Char('q') | Key::CtrlC => return Outcome::Quit,
                 _ => {}
@@ -160,8 +161,9 @@ pub fn too_small(width: u16, height: u16) -> bool {
     width < MIN_WIDTH || height < MIN_HEIGHT
 }
 
-/// Runs the full-screen picker in the terminal until the user trashes or
-/// quits. Returns the candidates to trash only when the user answers `y`.
+/// Runs the full-screen picker in the terminal until the user confirms or
+/// quits. Returns the candidates to trash (or, for `restore`, to put back)
+/// only when the user answers `y`.
 ///
 /// The terminal is restored before this returns, on every path, and on a
 /// panic too (`ratatui::try_init` installs a hook), so whatever runs next
@@ -193,7 +195,7 @@ fn event_loop(
         let size = terminal.size()?;
         match screen.handle(key, too_small(size.width, size.height)) {
             Outcome::Continue => {}
-            Outcome::Trash(chosen) => return Ok(Some(chosen)),
+            Outcome::Chosen(chosen) => return Ok(Some(chosen)),
             Outcome::Quit => return Ok(None),
         }
     }
@@ -223,14 +225,19 @@ pub fn draw(frame: &mut Frame, screen: &Screen) {
         draw_dialog(frame, picker, area);
     }
     if screen.helping {
-        draw_help(frame, area);
+        draw_help(frame, area, picker.purpose());
     }
 }
 
-/// "disk-cleanup clean" on cyan, then the ticked count and size.
+/// "disk-cleanup clean" (or "restore") on cyan, then the ticked count and
+/// size.
 fn title_line(picker: &Picker) -> Line<'static> {
+    let command = match picker.purpose() {
+        Purpose::Trash => " disk-cleanup clean ",
+        Purpose::Restore => " disk-cleanup restore ",
+    };
     Line::from(vec![
-        Span::raw(" disk-cleanup clean ").black().on_cyan(),
+        Span::raw(command).black().on_cyan(),
         Span::raw("  Ticked: "),
         Span::raw(format!(
             "{} · {}",
@@ -261,7 +268,7 @@ fn draw_list(frame: &mut Frame, picker: &Picker, area: Rect) {
         .take(height)
         .map(|(i, entry)| {
             let line = match *entry {
-                Entry::Header(kind) => header_line(picker, kind),
+                Entry::Header(group) => header_line(picker, group),
                 Entry::Row(row) => row_line(&picker.rows()[row], width),
             };
             if i == picker.cursor() {
@@ -275,27 +282,44 @@ fn draw_list(frame: &mut Frame, picker: &Picker, area: Rect) {
 }
 
 /// A group header: fold mark and name in the group's color, then its counts.
-fn header_line(picker: &Picker, kind: ClutterKind) -> Line<'static> {
-    let fold = if picker.is_collapsed(kind) {
+fn header_line(picker: &Picker, group: Group) -> Line<'static> {
+    let fold = if picker.is_collapsed(group) {
         '▸'
     } else {
         '▾'
     };
     Line::from(vec![
-        Span::raw(format!("{fold} {}", group_name(kind)))
-            .fg(kind_color(kind))
+        Span::raw(format!("{fold} {}", group_label(picker, group)))
+            .fg(group_color(group))
             .bold(),
-        Span::raw(format!("  {}", group_counts(picker, kind))).dim(),
+        Span::raw(format!("  {}", group_counts(picker, group))).dim(),
     ])
 }
 
+/// A group's name in its header: the clutter kind's short name, or the run's
+/// title.
+fn group_label(picker: &Picker, group: Group) -> String {
+    match group {
+        Group::Kind(kind) => group_name(kind).to_owned(),
+        Group::Run(_) => picker.group_title(group),
+    }
+}
+
+/// A group's color: its clutter kind's, or cyan for a run.
+fn group_color(group: Group) -> Color {
+    match group {
+        Group::Kind(kind) => kind_color(kind),
+        Group::Run(_) => Color::Cyan,
+    }
+}
+
 /// "2/3 ticked · 7.0 kB of 14.0 kB".
-fn group_counts(picker: &Picker, kind: ClutterKind) -> String {
-    let stats = picker.group_stats(kind);
+fn group_counts(picker: &Picker, group: Group) -> String {
+    let stats = picker.group_stats(group);
     let ticked: u64 = picker
         .rows()
         .iter()
-        .filter(|r| r.ticked && r.candidate.clutter_kind == kind)
+        .filter(|r| r.ticked && r.group == group)
         .map(|r| r.candidate.reclaimable_size)
         .sum();
     format!(
@@ -308,15 +332,15 @@ fn group_counts(picker: &Picker, kind: ClutterKind) -> String {
 }
 
 /// A row: mark, size in 8 columns, and the path, cut from the front to fit.
-/// An in-use row is all grey, with a red "in use".
+/// A locked row is all grey, with its note in red ("in use").
 fn row_line(row: &Row, width: usize) -> Line<'static> {
     let c = &row.candidate;
-    let note = if c.in_use { "  in use" } else { "" };
+    let note = row.lock.map_or(String::new(), |l| format!("  {}", l.note));
     let path = fit(
         &c.path.display().to_string(),
         width.saturating_sub(4 + 3 + 1 + 8 + 2 + note.len()),
     );
-    if c.in_use {
+    if row.lock.is_some() {
         return Line::from(vec![
             in_use_text(format!(
                 "    [-] {:>8}  {path}",
@@ -354,9 +378,9 @@ fn in_use_text(text: String) -> Span<'static> {
     Span::raw(text).dark_gray()
 }
 
-/// An in-use row's "in use" note: red.
-fn in_use_note(note: &'static str) -> Span<'static> {
-    Span::raw(note).red()
+/// A locked row's note ("in use"): red.
+fn in_use_note(note: impl Into<String>) -> Span<'static> {
+    Span::raw(note.into()).red()
 }
 
 /// The cursor row: one full-width bar, bold white on blue, whatever the
@@ -410,14 +434,23 @@ fn draw_details(frame: &mut Frame, picker: &Picker, area: Rect) {
             let row = &picker.rows()[*i];
             (row_details(row), kind_color(row.candidate.clutter_kind))
         }
-        Some(Entry::Header(kind)) => (
+        Some(Entry::Header(group)) => (
             vec![
-                Line::from(group_name(*kind)).fg(kind_color(*kind)).bold(),
-                Line::from(group_counts(picker, *kind)),
-                Line::from("Space ticks or unticks the whole group (in-use rows stay unticked).")
-                    .dim(),
+                Line::from(group_label(picker, *group))
+                    .fg(group_color(*group))
+                    .bold(),
+                Line::from(group_counts(picker, *group)),
+                Line::from(match picker.purpose() {
+                    Purpose::Trash => {
+                        "Space ticks or unticks the whole group (in-use rows stay unticked)."
+                    }
+                    Purpose::Restore => {
+                        "Space ticks or unticks the whole run (greyed rows stay unticked)."
+                    }
+                })
+                .dim(),
             ],
-            kind_color(*kind),
+            group_color(*group),
         ),
         None => (
             vec![Line::from("No candidates match the filter.").dim()],
@@ -440,6 +473,9 @@ fn row_details(row: &Row) -> Vec<Line<'static>> {
     let c = &row.candidate;
     let size = size_span(c.reclaimable_size);
     let mut second = vec![Span::styled(size.content.trim_start().to_owned(), size.style).bold()];
+    if matches!(row.group, Group::Run(_)) {
+        second.push(Span::raw(format!(" · {}", c.clutter_kind.label())));
+    }
     if !c.owners.is_empty() {
         second.push(Span::raw(format!(" · {}, ", c.owners.join(", "))));
         second.push(if c.in_use {
@@ -449,7 +485,7 @@ fn row_details(row: &Row) -> Vec<Line<'static>> {
         });
     }
     let why = Span::raw(reason(row));
-    let why = if c.in_use {
+    let why = if row.lock.is_some() {
         why.red()
     } else if row.ticked {
         why.green()
@@ -466,8 +502,15 @@ fn row_details(row: &Row) -> Vec<Line<'static>> {
 /// Why a row is or isn't pre-ticked.
 fn reason(row: &Row) -> &'static str {
     let c = &row.candidate;
-    if c.in_use {
-        return "In use: its owner is running, so it can't be ticked.";
+    if let Some(lock) = row.lock {
+        return lock.details;
+    }
+    if let Group::Run(_) = row.group {
+        return if row.pre_tickable {
+            "Pre-ticked: the last run trashed it, and nothing is at its path."
+        } else {
+            "Not pre-ticked: an older run trashed it. Nothing is at its path."
+        };
     }
     if let Some(why) = c.never_pre_ticked {
         return why;
@@ -505,42 +548,48 @@ fn hint_line(picker: &Picker, width: u16) -> Line<'static> {
     }
     let key = |s: &'static str| Span::raw(s).cyan().bold();
     let words = |s: &'static str| Span::raw(s).dim();
-    let mut spans = if width < 80 {
-        vec![
-            key("↑↓←→"),
-            words(" move · "),
-            key("Space"),
-            words(" tick · "),
-            key("a n"),
-            words(" · "),
-            key("/"),
-            words(" filter · "),
-            key("Enter"),
-            words(" · "),
-            key("q"),
-            words(" · "),
-            key("h"),
-            words(" help"),
-        ]
+    let narrow = vec![
+        key("↑↓←→"),
+        words(" move · "),
+        key("Space"),
+        words(" tick · "),
+        key("a n"),
+        words(" · "),
+        key("/"),
+        words(" filter · "),
+        key("Enter"),
+        words(" · "),
+        key("q"),
+        words(" · "),
+        key("h"),
+        words(" help"),
+    ];
+    let wide = vec![
+        key("↑↓←→"),
+        words(" move/fold  "),
+        key("Space"),
+        words(" tick  "),
+        key("a"),
+        words("/"),
+        key("n"),
+        words(" all/none  "),
+        key("/"),
+        words(" filter  "),
+        key("Enter"),
+        words(match picker.purpose() {
+            Purpose::Trash => " trash…  ",
+            Purpose::Restore => " restore…  ",
+        }),
+        key("q"),
+        words(" quit  "),
+        key("h"),
+        words(" help"),
+    ];
+    // The wide hints when they fit ("restore…" is longer than "trash…").
+    let mut spans = if Line::from(wide.clone()).width() <= usize::from(width) {
+        wide
     } else {
-        vec![
-            key("↑↓←→"),
-            words(" move/fold  "),
-            key("Space"),
-            words(" tick  "),
-            key("a"),
-            words("/"),
-            key("n"),
-            words(" all/none  "),
-            key("/"),
-            words(" filter  "),
-            key("Enter"),
-            words(" trash…  "),
-            key("q"),
-            words(" quit  "),
-            key("h"),
-            words(" help"),
-        ]
+        narrow
     };
     if !picker.filter().is_empty() {
         spans.insert(0, Span::raw(format!("[/{}] ", picker.filter())).cyan());
@@ -553,7 +602,11 @@ fn hint_line(picker: &Picker, width: u16) -> Line<'static> {
 fn draw_dialog(frame: &mut Frame, picker: &Picker, area: Rect) {
     let mut lines = vec![
         Line::from(format!(
-            "Trash {}, {}?",
+            "{} {}, {}?",
+            match picker.purpose() {
+                Purpose::Trash => "Trash",
+                Purpose::Restore => "Restore",
+            },
             candidates(picker.ticked_count()),
             human_size(picker.ticked_reclaimable_size())
         ))
@@ -584,7 +637,10 @@ fn draw_dialog(frame: &mut Frame, picker: &Picker, area: Rect) {
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         Span::raw("y").bold(),
-        Span::raw(" trash   "),
+        Span::raw(match picker.purpose() {
+            Purpose::Trash => " trash   ",
+            Purpose::Restore => " restore   ",
+        }),
         Span::raw("n").bold(),
         Span::raw("/"),
         Span::raw("Esc").bold(),
@@ -614,8 +670,8 @@ fn draw_dialog(frame: &mut Frame, picker: &Picker, area: Rect) {
 /// The help screen, centered over the picker: what each color means, each
 /// shown in the color the picker draws it in, then the keys. Any key closes
 /// it.
-fn draw_help(frame: &mut Frame, area: Rect) {
-    let lines = help_lines();
+fn draw_help(frame: &mut Frame, area: Rect, purpose: Purpose) {
+    let lines = help_lines(purpose);
     let height = u16::try_from(lines.len() + 2)
         .unwrap_or(u16::MAX)
         .min(area.height);
@@ -639,7 +695,8 @@ fn draw_help(frame: &mut Frame, area: Rect) {
 
 /// The help screen's lines. Every sample comes from the function that draws
 /// that thing in the picker, so the help can't drift from it.
-fn help_lines() -> Vec<Line<'static>> {
+fn help_lines(purpose: Purpose) -> Vec<Line<'static>> {
+    let restoring = purpose == Purpose::Restore;
     let words = |s: &'static str| Span::raw(s);
     let key = |s: &'static str| Span::raw(s).cyan().bold();
     let mut kinds = vec![words(" ")];
@@ -669,7 +726,11 @@ fn help_lines() -> Vec<Line<'static>> {
         Line::from(vec![
             words("  "),
             ticked_mark(),
-            words("      ticked: trashed when you confirm"),
+            words(if restoring {
+                "      ticked: put back when you confirm"
+            } else {
+                "      ticked: trashed when you confirm"
+            }),
         ]),
         Line::from(vec![
             words("  "),
@@ -679,8 +740,16 @@ fn help_lines() -> Vec<Line<'static>> {
         Line::from(vec![
             words("  "),
             in_use_text("[-]".to_owned()),
-            in_use_note(" in use"),
-            words("  its owner is running; can't be ticked"),
+            if restoring {
+                in_use_note(" taken")
+            } else {
+                in_use_note(" in use")
+            },
+            words(if restoring {
+                "   can't go back; Details says why"
+            } else {
+                "  its owner is running; can't be ticked"
+            }),
         ]),
         Line::from(vec![
             words("  "),
@@ -707,7 +776,11 @@ fn help_lines() -> Vec<Line<'static>> {
             key("/"),
             words(" filter  "),
             key("Enter"),
-            words(" trash…  "),
+            words(if restoring {
+                " restore…  "
+            } else {
+                " trash…  "
+            }),
             key("q"),
             words(" quit  "),
             key("h"),
@@ -835,6 +908,8 @@ mod tests {
                 candidate: candidate(ClutterKind::BuildArtifact, "/i/.terraform", 1, "", false),
                 ticked: pre_tickable,
                 pre_tickable,
+                group: Group::Kind(ClutterKind::BuildArtifact),
+                lock: None,
             };
             assert!(
                 reason(&row).contains("`terraform init` recreates it"),
@@ -845,6 +920,8 @@ mod tests {
             candidate: candidate(ClutterKind::BuildArtifact, "/i/.nuxt", 1, "", false),
             ticked: true,
             pre_tickable: true,
+            group: Group::Kind(ClutterKind::BuildArtifact),
+            lock: None,
         };
         assert!(!reason(&other).contains("terraform"));
     }
@@ -858,6 +935,8 @@ mod tests {
             candidate: c,
             ticked: false,
             pre_tickable: false,
+            group: Group::Kind(ClutterKind::ToolCache),
+            lock: None,
         };
         assert_eq!(reason(&row), why);
         assert!(why.contains("Xcode's next build"), "{why}");
@@ -943,7 +1022,7 @@ mod tests {
     fn y_in_the_dialog_trashes_the_ticked_rows() {
         let mut screen = screen_after(&[Key::Enter]);
         assert!(screen.is_confirming());
-        let Outcome::Trash(chosen) = screen.handle(Key::Char('y'), false) else {
+        let Outcome::Chosen(chosen) = screen.handle(Key::Char('y'), false) else {
             panic!("y trashes");
         };
         assert_eq!(chosen, screen.picker().ticked());
@@ -1218,6 +1297,64 @@ mod tests {
         );
     }
 
+    /// A restore picker: the last run trashed `/new/b/node_modules` (can go
+    /// back) and `/new/c/target` (path taken); an older run `/old/a/target`
+    /// (can go back) and `/old/d/.venv` (not in the Trash).
+    fn restore_screen(keys: &[Key]) -> Screen {
+        use crate::history::HistoryEntry;
+        use crate::restore::{Restorability, Restorable};
+        let item = |path: &str, size, time: &str, state| Restorable {
+            entry: HistoryEntry {
+                path: PathBuf::from(path),
+                clutter_kind: ClutterKind::BuildArtifact,
+                reclaimable_size: size,
+                time: time.to_owned(),
+                trashed_to: None,
+            },
+            state,
+        };
+        let (new, old) = ("2026-12-17T14:03:22Z", "2026-12-01T09:00:00Z");
+        let mut screen = Screen::new(Picker::for_restore(vec![
+            item("/old/a/target", 4_000, old, Restorability::Ready),
+            item("/old/d/.venv", 1_000, old, Restorability::NotInTrash),
+            item("/new/b/node_modules", 9_000, new, Restorability::Ready),
+            item("/new/c/target", 2_000, new, Restorability::PathTaken),
+        ]));
+        for &key in keys {
+            assert_eq!(screen.handle(key, false), Outcome::Continue, "{key:?}");
+        }
+        screen
+    }
+
+    #[test]
+    fn y_in_the_restore_dialog_chooses_the_ticked_rows() {
+        let mut screen = restore_screen(&[Key::Enter]);
+        assert!(screen.is_confirming());
+        let Outcome::Chosen(chosen) = screen.handle(Key::Char('y'), false) else {
+            panic!("y restores");
+        };
+        let paths: Vec<PathBuf> = chosen.into_iter().map(|c| c.path).collect();
+        assert_eq!(paths, vec![PathBuf::from("/new/b/node_modules")]);
+        // n goes back, q quits: nothing is chosen.
+        let mut screen = restore_screen(&[Key::Enter]);
+        assert_eq!(screen.handle(Key::Char('n'), false), Outcome::Continue);
+        assert!(!screen.is_confirming());
+        assert_eq!(screen.handle(Key::Char('q'), false), Outcome::Quit);
+    }
+
+    #[test]
+    fn restore_snapshots() {
+        // The cursor on the row whose path is taken.
+        let locked = restore_screen(&[Key::Down, Key::Down]);
+        insta::assert_snapshot!("restore_80x24_locked", render(&locked, 80, 24).backend());
+        let ready = restore_screen(&[Key::Down]);
+        insta::assert_snapshot!("restore_80x24_row", render(&ready, 80, 24).backend());
+        let dialog = restore_screen(&[Key::Enter]);
+        insta::assert_snapshot!("restore_80x24_dialog", render(&dialog, 80, 24).backend());
+        let help = restore_screen(&[Key::Char('h')]);
+        insta::assert_snapshot!("restore_64x18_help", render(&help, 64, 18).backend());
+    }
+
     #[test]
     fn help_snapshots() {
         let screen = screen_after(&[Key::Char('h')]);
@@ -1237,6 +1374,13 @@ mod tests {
         for width in [MIN_WIDTH, 64, 79, 80, 100] {
             let line = hints(width);
             assert!(line.trim_end().ends_with("h help"), "{width}: {line:?}");
+            let terminal = render(&restore_screen(&[]), width, 24);
+            let buffer = terminal.backend().buffer();
+            let line: String = (0..width).map(|x| buffer[(x, 23)].symbol()).collect();
+            assert!(
+                line.trim_end().ends_with("h help"),
+                "restore {width}: {line:?}"
+            );
         }
     }
 }

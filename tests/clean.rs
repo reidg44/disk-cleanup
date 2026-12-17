@@ -418,7 +418,7 @@ fn picker_yes_trashes_the_ticked_candidates_like_trash_does() {
     for key in [Key::Down, Key::Space, Key::Enter] {
         assert_eq!(screen.handle(key, false), Outcome::Continue);
     }
-    let Outcome::Trash(picked) = screen.handle(Key::Char('y'), false) else {
+    let Outcome::Chosen(picked) = screen.handle(Key::Char('y'), false) else {
         panic!("y confirms");
     };
     let trash = FakeTrash::new(home.join("fake-trash"));

@@ -15,7 +15,7 @@ disk-cleanup scan --json           # {"candidates": [...], "skipped": [denied fo
 disk-cleanup clean                 # pick what to trash (in a terminal)
 disk-cleanup clean --no-picker     # dry run: what --trash would move
 disk-cleanup clean --trash         # skip the picker, trash what would be pre-ticked
-disk-cleanup restore               # put back everything the last clean trashed
+disk-cleanup restore               # pick what to put back (in a terminal); piped: the last clean's
 disk-cleanup restore --all         # put back everything still in the Trash
 disk-cleanup restore PATH...       # put back these original paths
 disk-cleanup restore --dry-run     # list what would be put back
@@ -52,9 +52,9 @@ cursor and why it is or isn't pre-ticked.
 | ↑ ↓ | move |
 | ← → | fold or unfold a group |
 | Space | tick or untick a row, or a whole group on its header |
-| `a` / `n` | tick every build artifact and tool cache / untick everything |
+| `a` / `n` | tick every build artifact and tool cache (in `restore`, every row that can go back) / untick everything |
 | `/` | filter by path (Enter keeps it, Esc clears it) |
-| Enter | open the confirm dialog |
+| Enter | open the confirm dialog ("Trash N candidates" or, in `restore`, "Restore N candidates") |
 | `q`, Esc, Ctrl-C | quit, trashing nothing |
 | `h` | help: what each color means, and the keys (any key closes it) |
 
@@ -75,11 +75,21 @@ then stops: the rest stay where they are, the report lists them as not
 trashed, and the exit code is non-zero.
 
 Trashing plays no sound, and Finder's "Put Back" doesn't work for trashed
-candidates: `disk-cleanup restore` moves them back from the Trash. It never
-replaces something that is at the original path now; it leaves that
-candidate in the Trash and says so. Candidates trashed before the
-history recorded where they landed are found by name and exact size, which
-needs your terminal to have Full Disk Access on macOS.
+candidates: `disk-cleanup restore` moves them back from the Trash.
+
+In a terminal, `restore` with no arguments opens the same full-screen
+picker over the history: candidates grouped by the `clean` run that trashed
+them, newest run first, with the last run's rows ticked, so Enter then `y`
+puts back the last run. Rows that can't go back (something is at their path
+now, or they're no longer in the Trash) are greyed out and can't be ticked;
+the Details box says why. Only `y` in the confirm dialog restores. Piped,
+`restore` puts back the last run without asking; `--all`, `--dry-run`, and
+paths work the same in a terminal or not.
+
+Restoring never replaces something that is at the original path now; it
+leaves that candidate in the Trash and says so. Candidates trashed before
+the history recorded where they landed are found by name and exact size,
+which needs your terminal to have Full Disk Access on macOS.
 
 Tool caches are found at known locations, wherever your scan roots are:
 Cargo's registry and git caches (`$CARGO_HOME`), Homebrew

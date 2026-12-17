@@ -12,6 +12,7 @@
 use std::collections::BTreeSet;
 
 use crate::plan::TrashPlan;
+use crate::restore::{Restorability, Restorable};
 use crate::scan::{Candidate, ClutterKind};
 
 /// One candidate in the picker and whether it is ticked.
@@ -19,15 +20,86 @@ use crate::scan::{Candidate, ClutterKind};
 pub struct Row {
     /// The candidate this row shows.
     pub candidate: Candidate,
-    /// Whether the candidate will be trashed on confirm.
+    /// Whether the candidate will be trashed (or restored) on confirm.
     pub ticked: bool,
-    /// Whether the plan offered it for trashing (see `plan::plan`): a build
-    /// artifact of a dormant project, or a tool cache not in use.
+    /// Whether it started ticked: for `clean`, the plan offered it for
+    /// trashing (see `plan::plan`); for `restore`, the last run trashed it.
     pub pre_tickable: bool,
+    /// The group it is listed under.
+    pub group: Group,
+    /// Why it can't be ticked, or `None` when it can.
+    pub lock: Option<Lock>,
 }
 
-/// The picker's state: rows grouped by clutter kind, largest first within a
-/// group. Rows are numbered from 1 in that order.
+/// What the picker is for: choosing what to trash (`clean`) or what to put
+/// back (`restore`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Purpose {
+    /// Ticked rows go to the Trash.
+    #[default]
+    Trash,
+    /// Ticked rows come back out of the Trash.
+    Restore,
+}
+
+/// A group of rows under one header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    /// `clean`: one clutter kind.
+    Kind(ClutterKind),
+    /// `restore`: one `clean` run, counted from the newest (0).
+    Run(usize),
+}
+
+impl From<ClutterKind> for Group {
+    fn from(kind: ClutterKind) -> Self {
+        Self::Kind(kind)
+    }
+}
+
+/// Why a row can't be ticked: it is greyed out with `note`, Space on it
+/// shows `message`, and the Details box says `details`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lock {
+    /// A word or two after the greyed row ("in use").
+    pub note: &'static str,
+    /// Shown when Space lands on the row.
+    pub message: &'static str,
+    /// The Details box's reason line.
+    pub details: &'static str,
+}
+
+/// An in-use candidate: its owner is running.
+pub const IN_USE: Lock = Lock {
+    note: "in use",
+    message: IN_USE_MESSAGE,
+    details: "In use: its owner is running, so it can't be ticked.",
+};
+
+/// A trashed candidate whose original path is taken now.
+pub const PATH_TAKEN: Lock = Lock {
+    note: "path taken",
+    message: "Something is at its path now, so it can't go back.",
+    details: "Can't go back: something is at its path now. Move that away first.",
+};
+
+/// A trashed candidate that is no longer in the Trash.
+pub const NOT_IN_TRASH: Lock = Lock {
+    note: "not in Trash",
+    message: "It's no longer in the Trash, so it can't go back.",
+    details: "Can't go back: it's no longer in the Trash (emptied, or put back).",
+};
+
+/// A trashed candidate that more than one Trash item could be.
+pub const AMBIGUOUS: Lock = Lock {
+    note: "unsure",
+    message: "More than one item in the Trash could be it.",
+    details: "Can't go back: more than one item in the Trash could be it.",
+};
+
+/// The picker's state: rows grouped by clutter kind (or for `restore`, by
+/// run, newest first), largest first within a group. Rows are numbered from
+/// 1 in that order.
 ///
 /// For the full-screen picker it also holds what the keys move: the cursor
 /// over the visible entries, the collapsed groups, the path filter, and a
@@ -35,10 +107,13 @@ pub struct Row {
 #[derive(Debug, Clone, Default)]
 pub struct Picker {
     rows: Vec<Row>,
+    purpose: Purpose,
+    /// For `restore`: each run's header title, newest first.
+    run_titles: Vec<String>,
     /// Index into [`Picker::visible`].
     cursor: usize,
     /// Groups whose rows are hidden.
-    collapsed: BTreeSet<ClutterKind>,
+    collapsed: BTreeSet<Group>,
     /// Only rows whose path contains this text (any case) are visible.
     filter: String,
     /// Whether keys are typing into the filter.
@@ -87,8 +162,8 @@ pub enum Action {
 /// One line of the full-screen picker's list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
-    /// A clutter kind's group header.
-    Header(ClutterKind),
+    /// A group's header.
+    Header(Group),
     /// A row, by its index in [`Picker::rows`].
     Row(usize),
 }
@@ -125,25 +200,81 @@ impl Picker {
         let mut rows: Vec<Row> = ticked
             .chain(unticked)
             .map(|(candidate, ticked, pre_tickable)| Row {
+                group: Group::Kind(candidate.clutter_kind),
+                lock: candidate.in_use.then_some(IN_USE),
                 candidate,
                 ticked,
                 pre_tickable,
             })
             .collect();
-        rows.sort_by(|a, b| {
-            a.candidate
-                .clutter_kind
-                .cmp(&b.candidate.clutter_kind)
-                .then(
-                    b.candidate
-                        .reclaimable_size
-                        .cmp(&a.candidate.reclaimable_size),
-                )
-                .then(a.candidate.path.cmp(&b.candidate.path))
-        });
+        sort_rows(&mut rows);
         Self {
             rows,
             ..Self::default()
+        }
+    }
+
+    /// Builds the `restore` picker from what the history lists: one group
+    /// per `clean` run, newest first, titled by when it ran. The newest
+    /// run's rows that can go back start ticked; rows that can't go back
+    /// (path taken, not in the Trash, unsure) can't be ticked.
+    #[must_use]
+    pub fn for_restore(items: Vec<Restorable>) -> Self {
+        let mut times: Vec<String> = items.iter().map(|r| r.entry.time.clone()).collect();
+        times.sort_unstable_by(|a, b| b.cmp(a));
+        times.dedup();
+        let mut rows: Vec<Row> = items
+            .into_iter()
+            .map(|item| {
+                let run = times
+                    .iter()
+                    .position(|t| *t == item.entry.time)
+                    .unwrap_or(0);
+                let lock = match item.state {
+                    Restorability::Ready => None,
+                    Restorability::PathTaken => Some(PATH_TAKEN),
+                    Restorability::NotInTrash => Some(NOT_IN_TRASH),
+                    Restorability::Ambiguous => Some(AMBIGUOUS),
+                };
+                let pre_tickable = run == 0;
+                Row {
+                    candidate: Candidate {
+                        clutter_kind: item.entry.clutter_kind,
+                        path: item.entry.path,
+                        reclaimable_size: item.entry.reclaimable_size,
+                        owners: Vec::new(),
+                        in_use: false,
+                        never_pre_ticked: None,
+                    },
+                    ticked: pre_tickable && lock.is_none(),
+                    pre_tickable,
+                    group: Group::Run(run),
+                    lock,
+                }
+            })
+            .collect();
+        sort_rows(&mut rows);
+        Self {
+            rows,
+            purpose: Purpose::Restore,
+            run_titles: times.iter().map(|t| run_title(t)).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// What the picker is for.
+    #[must_use]
+    pub fn purpose(&self) -> Purpose {
+        self.purpose
+    }
+
+    /// The title of `group`'s header: the clutter kind's group title, or
+    /// when the run trashed its rows.
+    #[must_use]
+    pub fn group_title(&self, group: Group) -> String {
+        match group {
+            Group::Kind(kind) => kind.group_title().to_owned(),
+            Group::Run(i) => self.run_titles.get(i).cloned().unwrap_or_default(),
         }
     }
 
@@ -199,18 +330,18 @@ impl Picker {
                 }
             }
             Key::Left | Key::Right => {
-                let Some(kind) = self.cursor_group() else {
+                let Some(group) = self.cursor_group() else {
                     return;
                 };
                 if key == Key::Left {
-                    self.collapsed.insert(kind);
+                    self.collapsed.insert(group);
                 } else {
-                    self.collapsed.remove(&kind);
+                    self.collapsed.remove(&group);
                 }
                 if let Some(i) = self
                     .visible()
                     .iter()
-                    .position(|e| *e == Entry::Header(kind))
+                    .position(|e| *e == Entry::Header(group))
                 {
                     self.cursor = i;
                 }
@@ -220,33 +351,38 @@ impl Picker {
     }
 
     /// The group of the entry under the cursor.
-    fn cursor_group(&self) -> Option<ClutterKind> {
+    fn cursor_group(&self) -> Option<Group> {
         match self.visible().get(self.cursor)? {
-            Entry::Header(kind) => Some(*kind),
-            Entry::Row(i) => Some(self.rows[*i].candidate.clutter_kind),
+            Entry::Header(group) => Some(*group),
+            Entry::Row(i) => Some(self.rows[*i].group),
         }
     }
 
     /// Space: toggles the row under the cursor, or on a group header every
-    /// row of the group that the filter shows, except in-use rows. The group
+    /// row of the group that the filter shows, except locked rows. The group
     /// ticks them all unless all are ticked already, then unticks them.
     fn toggle_at_cursor(&mut self) {
         match self.visible().get(self.cursor).copied() {
             None => {}
             Some(Entry::Row(i)) => {
-                if self.toggle(i + 1) == Err(Refusal::InUse) {
-                    self.message = Some(IN_USE_MESSAGE);
+                if let Err(Refusal::Locked(lock)) = self.toggle(i + 1) {
+                    self.message = Some(lock.message);
                 }
             }
-            Some(Entry::Header(kind)) => {
-                let members: Vec<usize> = (0..self.rows.len())
-                    .filter(|&i| {
-                        let c = &self.rows[i].candidate;
-                        c.clutter_kind == kind && !c.in_use && self.matches_filter(i)
-                    })
+            Some(Entry::Header(group)) => {
+                let shown: Vec<usize> = (0..self.rows.len())
+                    .filter(|&i| self.rows[i].group == group && self.matches_filter(i))
+                    .collect();
+                let members: Vec<usize> = shown
+                    .iter()
+                    .copied()
+                    .filter(|&i| self.rows[i].lock.is_none())
                     .collect();
                 if members.is_empty() {
-                    self.message = Some(IN_USE_MESSAGE);
+                    self.message = shown
+                        .first()
+                        .and_then(|&i| self.rows[i].lock)
+                        .map(|lock| lock.message);
                     return;
                 }
                 let tick = !members.iter().all(|&i| self.rows[i].ticked);
@@ -285,12 +421,12 @@ impl Picker {
         let mut entries = Vec::new();
         let mut group = None;
         for i in (0..self.rows.len()).filter(|&i| self.matches_filter(i)) {
-            let kind = self.rows[i].candidate.clutter_kind;
-            if group != Some(kind) {
-                group = Some(kind);
-                entries.push(Entry::Header(kind));
+            let this = self.rows[i].group;
+            if group != Some(this) {
+                group = Some(this);
+                entries.push(Entry::Header(this));
             }
-            if !self.collapsed.contains(&kind) {
+            if !self.collapsed.contains(&this) {
                 entries.push(Entry::Row(i));
             }
         }
@@ -321,18 +457,19 @@ impl Picker {
         self.typing_filter
     }
 
-    /// Whether `kind`'s group is collapsed.
+    /// Whether `group` is collapsed.
     #[must_use]
-    pub fn is_collapsed(&self, kind: ClutterKind) -> bool {
-        self.collapsed.contains(&kind)
+    pub fn is_collapsed(&self, group: impl Into<Group>) -> bool {
+        self.collapsed.contains(&group.into())
     }
 
-    /// The totals for `kind`'s group header.
+    /// The totals for `group`'s header.
     #[must_use]
-    pub fn group_stats(&self, kind: ClutterKind) -> GroupStats {
+    pub fn group_stats(&self, group: impl Into<Group>) -> GroupStats {
+        let group = group.into();
         self.rows
             .iter()
-            .filter(|r| r.candidate.clutter_kind == kind)
+            .filter(|r| r.group == group)
             .fold(GroupStats::default(), |s, r| GroupStats {
                 count: s.count + 1,
                 ticked: s.ticked + usize::from(r.ticked),
@@ -355,14 +492,15 @@ impl Picker {
     /// Ticks or unticks row `number` (counted from 1).
     ///
     /// # Errors
-    /// When there is no such row, or the row is in use and can't be ticked.
+    /// When there is no such row, or the row is locked (in use, say) and
+    /// can't be ticked.
     pub fn toggle(&mut self, number: usize) -> Result<(), Refusal> {
         let row = number
             .checked_sub(1)
             .and_then(|i| self.rows.get_mut(i))
             .ok_or(Refusal::NoSuchRow)?;
-        if row.candidate.in_use {
-            return Err(Refusal::InUse);
+        if let Some(lock) = row.lock {
+            return Err(Refusal::Locked(lock));
         }
         row.ticked = !row.ticked;
         Ok(())
@@ -370,13 +508,15 @@ impl Picker {
 
     /// Ticks every build artifact and tool cache that isn't in use, or
     /// unticks every row. App caches, large files, and Xcode's `DerivedData`
-    /// keep their ticks: they are ticked only by hand.
+    /// keep their ticks: they are ticked only by hand. For `restore`, ticks
+    /// every row that can go back.
     pub fn set_all(&mut self, ticked: bool) {
+        let restoring = self.purpose == Purpose::Restore;
         for row in &mut self.rows {
-            if ticked && !row.candidate.ticked_by_all() {
+            if ticked && !restoring && !row.candidate.ticked_by_all() {
                 continue;
             }
-            row.ticked = ticked && !row.candidate.in_use;
+            row.ticked = ticked && row.lock.is_none();
         }
     }
 
@@ -412,8 +552,33 @@ impl Picker {
 pub enum Refusal {
     /// There is no row with that number.
     NoSuchRow,
-    /// The row is in use: its owner is running.
-    InUse,
+    /// The row can't be ticked, for this reason (in use, say).
+    Locked(Lock),
+}
+
+/// Sorts rows by group, then largest first, then by path.
+fn sort_rows(rows: &mut [Row]) {
+    rows.sort_by(|a, b| {
+        a.group
+            .cmp(&b.group)
+            .then(
+                b.candidate
+                    .reclaimable_size
+                    .cmp(&a.candidate.reclaimable_size),
+            )
+            .then(a.candidate.path.cmp(&b.candidate.path))
+    });
+}
+
+/// A run's header title from its RFC 3339 time: "Trashed 2026-12-17 14:03
+/// UTC". A time it can't read is shown as it is.
+fn run_title(time: &str) -> String {
+    match (time.get(..10), time.get(11..16)) {
+        (Some(day), Some(clock)) if time.get(10..11) == Some("T") => {
+            format!("Trashed {day} {clock} UTC")
+        }
+        _ => format!("Trashed {time}"),
+    }
 }
 
 #[cfg(test)]
@@ -504,7 +669,7 @@ mod tests {
     #[test]
     fn in_use_rows_are_never_ticked() {
         let mut picker = with_tool_caches();
-        assert_eq!(picker.toggle(2), Err(Refusal::InUse));
+        assert_eq!(picker.toggle(2), Err(Refusal::Locked(IN_USE)));
         picker.set_all(true);
         assert_eq!(paths(&picker.ticked()), vec!["/old/target", "/uv"]);
         let pre: Vec<bool> = picker.rows().iter().map(|r| r.pre_tickable).collect();
@@ -527,6 +692,86 @@ mod tests {
         assert_eq!(paths(&picker.ticked()), vec!["/old/target"]);
         assert_eq!(picker.toggle(2), Ok(()), "ticked by hand");
         assert_eq!(paths(&picker.ticked()), vec!["/old/target", "/DerivedData"]);
+    }
+
+    // The restore picker (#30).
+
+    fn trashed(path: &str, size: u64, time: &str, state: Restorability) -> Restorable {
+        Restorable {
+            entry: crate::history::HistoryEntry {
+                path: path.into(),
+                clutter_kind: ClutterKind::BuildArtifact,
+                reclaimable_size: size,
+                time: time.to_owned(),
+                trashed_to: None,
+            },
+            state,
+        }
+    }
+
+    const NEW: &str = "2026-12-17T14:03:22Z";
+    const OLD: &str = "2026-12-01T09:00:00Z";
+
+    /// The last run trashed `/new/b/node_modules` (can go back) and
+    /// `/new/c/target` (path taken); an older one `/old/a/target` (can go
+    /// back) and `/old/d/.venv` (not in the Trash).
+    fn restore_sample() -> Picker {
+        Picker::for_restore(vec![
+            trashed("/old/a/target", 4_000, OLD, Restorability::Ready),
+            trashed("/old/d/.venv", 1_000, OLD, Restorability::NotInTrash),
+            trashed("/new/b/node_modules", 9_000, NEW, Restorability::Ready),
+            trashed("/new/c/target", 2_000, NEW, Restorability::PathTaken),
+        ])
+    }
+
+    #[test]
+    fn restore_groups_by_run_newest_first_with_the_last_run_ticked() {
+        let picker = restore_sample();
+        assert_eq!(picker.purpose(), Purpose::Restore);
+        assert_eq!(
+            shown(&picker),
+            vec![
+                "# Trashed 2026-12-17 14:03 UTC",
+                "/new/b/node_modules",
+                "/new/c/target",
+                "# Trashed 2026-12-01 09:00 UTC",
+                "/old/a/target",
+                "/old/d/.venv",
+            ]
+        );
+        assert_eq!(paths(&picker.ticked()), vec!["/new/b/node_modules"]);
+        let pre: Vec<bool> = picker.rows().iter().map(|r| r.pre_tickable).collect();
+        assert_eq!(pre, vec![true, true, false, false]);
+    }
+
+    #[test]
+    fn restore_rows_that_cant_go_back_cant_be_ticked() {
+        let mut picker = restore_sample();
+        picker.handle(Key::Down);
+        picker.handle(Key::Down);
+        picker.handle(Key::Space);
+        assert_eq!(picker.message(), Some(PATH_TAKEN.message));
+        assert_eq!(picker.toggle(4), Err(Refusal::Locked(NOT_IN_TRASH)));
+        // Space on the older run's header ticks only the row that can go back.
+        picker.handle(Key::Down);
+        picker.handle(Key::Space);
+        assert_eq!(
+            paths(&picker.ticked()),
+            vec!["/new/b/node_modules", "/old/a/target"]
+        );
+        // a ticks every row that can go back, whatever its clutter kind.
+        picker.set_all(false);
+        picker.set_all(true);
+        assert_eq!(
+            paths(&picker.ticked()),
+            vec!["/new/b/node_modules", "/old/a/target"]
+        );
+    }
+
+    #[test]
+    fn a_run_time_that_cant_be_read_is_shown_as_it_is() {
+        assert_eq!(run_title(NEW), "Trashed 2026-12-17 14:03 UTC");
+        assert_eq!(run_title("t1"), "Trashed t1");
     }
 
     // The full-screen picker's keys (#17).
@@ -571,7 +816,7 @@ mod tests {
             .visible()
             .iter()
             .map(|e| match e {
-                Entry::Header(kind) => format!("# {}", kind.group_title()),
+                Entry::Header(group) => format!("# {}", picker.group_title(*group)),
                 Entry::Row(i) => picker.rows()[*i].candidate.path.display().to_string(),
             })
             .collect()
