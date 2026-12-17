@@ -2,9 +2,8 @@
 
 ## Resume here
 
-No ready ticket is left: v1 (#1) and the full-screen picker (map #15,
-tickets #16-#23) are done. Next: groom the backlog or file new work, with
-`backlog-grooming`, `generate-ideas`, or `new-ticket`.
+v1 (#1) and the full-screen picker (map #15, tickets #16-#23) are done.
+Next ticket: #24 (a progress line while scanning). Start with `next-ticket`.
 
 ## Where things stand
 
@@ -87,4 +86,4 @@ tickets #16-#23) are done. Next: groom the backlog or file new work, with
 
 ## Suggested skills
 
-`backlog-grooming`, `generate-ideas`, `new-ticket`.
+`next-ticket`, `tdd`.
