@@ -2,7 +2,8 @@
 
 ## Resume here
 
-v1 (#1) is done. Next ticket: #14 (npm `cache=` in `.npmrc`). Untriaged:
+v1 (#1) is done. No ticket is ready for an agent; #12 and #13 are untriaged
+(run backlog-grooming to shape them). Untriaged:
 #12 (Linux app-cache owner names), #13 (atime on macOS).
 
 ## Where things stand

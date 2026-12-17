@@ -34,10 +34,10 @@ candidate on another disk than your home folder is skipped.
 Tool caches are found at known locations, wherever your scan roots are:
 Cargo's registry and git caches (`$CARGO_HOME`), Homebrew
 (`$HOMEBREW_CACHE`), uv (`$UV_CACHE_DIR`), pip (`$PIP_CACHE_DIR`), bun
-(`$BUN_INSTALL_CACHE_DIR`), and npm (`$npm_config_cache`), using each tool's
-default folder on macOS or Linux when its variable isn't set. A tool cache
-whose owner (`cargo`, `brew`, `uv`, `pip`, `bun`, `npm`…) is running is
-**in use**: `scan` marks it `(in use)` (`"in_use": true` in JSON), the picker
+(`$BUN_INSTALL_CACHE_DIR`), and npm (`$npm_config_cache`, or `cache=` in
+`~/.npmrc`), using each tool's default folder on macOS or Linux when its
+variable isn't set. A tool cache whose owner (`cargo`, `brew`, `uv`, `pip`,
+`bun`, `npm`…) is running is **in use**: `scan` marks it `(in use)` (`"in_use": true` in JSON), the picker
 greys it out, and nothing trashes it, `--trash` included. The tool never runs
 a tool's own clean command; it moves the cache folder to the Trash.
 

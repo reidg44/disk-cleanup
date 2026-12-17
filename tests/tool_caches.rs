@@ -287,3 +287,17 @@ fn build_artifacts_inside_a_tool_cache_are_not_listed_twice() {
     assert!(!text.contains("crate/target"), "{text}");
     assert!(!text.contains("build artifact"), "{text}");
 }
+
+#[test]
+fn npmrc_cache_moves_the_npm_cache_in_the_cli() {
+    let (_dir, home) = home_with_caches();
+    write_file(&home.join("moved-npm/_cacache/content/c"), 2_000);
+    fs::write(home.join(".npmrc"), "cache=~/moved-npm\n").unwrap();
+    let out = run(&home, &["scan"], &[]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains(&home.join("moved-npm/_cacache").display().to_string()),
+        "{text}"
+    );
+    assert!(!text.contains(".npm/_cacache"), "{text}");
+}

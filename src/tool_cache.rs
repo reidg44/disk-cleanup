@@ -20,6 +20,8 @@ pub const TOOL_CACHE_VARS: &[&str] = &[
     "BUN_INSTALL_CACHE_DIR",
     "BUN_INSTALL",
     "npm_config_cache",
+    "npm_config_userconfig",
+    "NPM_CONFIG_USERCONFIG",
     "NPM_CONFIG_CACHE",
     "XDG_CACHE_HOME",
 ];
@@ -69,7 +71,8 @@ impl Os {
 /// The built-in tool caches for a user whose home folder is `home`: Cargo
 /// (registry and git), Homebrew, uv, pip, bun, and npm. `env` reads an
 /// environment variable; a tool's own variable moves its cache when it holds
-/// an absolute path, as the tool itself does.
+/// an absolute path, as the tool itself does. npm's cache also moves by a
+/// `cache=` line in the user's npmrc, read from disk.
 #[must_use]
 pub fn known(home: &Path, os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> Vec<CacheLocation> {
     let var = |name: &str| absolute_var(env, name);
@@ -83,6 +86,7 @@ pub fn known(home: &Path, os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> Vec
         .unwrap_or_else(|| home.join(".bun"));
     let npm_cache = var("npm_config_cache")
         .or_else(|| var("NPM_CONFIG_CACHE"))
+        .or_else(|| npmrc_cache(home, env))
         .unwrap_or_else(|| home.join(".npm"));
     vec![
         CacheLocation::new(cargo_home.join("registry"), &["cargo"]),
@@ -106,6 +110,55 @@ pub fn known(home: &Path, os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> Vec
         ),
         CacheLocation::new(npm_cache.join("_cacache"), &["npm", "npx"]),
     ]
+}
+
+/// npm's cache folder from a `cache=` line in the user's npmrc:
+/// `$npm_config_userconfig` or `$NPM_CONFIG_USERCONFIG` when absolute, else
+/// `~/.npmrc`. The last `cache=` line wins. A leading `~/` expands to `home`;
+/// a relative value, one with `${...}`, or a missing file gives `None`.
+fn npmrc_cache(home: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let file = absolute_var(env, "npm_config_userconfig")
+        .or_else(|| absolute_var(env, "NPM_CONFIG_USERCONFIG"))
+        .unwrap_or_else(|| home.join(".npmrc"));
+    let text = fs::read_to_string(file).ok()?;
+    let mut value = None;
+    let mut in_section = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_section = true;
+        } else if let Some((key, raw)) = line.split_once('=')
+            && !in_section
+            && key.trim() == "cache"
+        {
+            value = Some(npmrc_value(raw));
+        }
+    }
+    let value = value?;
+    if value.contains("${") {
+        return None;
+    }
+    let path = match value.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(value),
+    };
+    path.is_absolute().then_some(path)
+}
+
+/// An npmrc value as npm reads it: a quoted value is taken whole, an
+/// unquoted one ends at an inline ` ;` or ` #` comment.
+fn npmrc_value(raw: &str) -> &str {
+    let raw = raw.trim();
+    for quote in ['"', '\''] {
+        if let Some(inner) = raw.strip_prefix(quote).and_then(|r| r.strip_suffix(quote)) {
+            return inner;
+        }
+    }
+    let end = [" ;", " #", "\t;", "\t#"]
+        .iter()
+        .filter_map(|c| raw.find(c))
+        .min()
+        .unwrap_or(raw.len());
+    raw[..end].trim()
 }
 
 /// The system's per-user cache folder: `~/Library/Caches` on macOS,
@@ -255,6 +308,75 @@ mod tests {
                 "/n/_cacache",
             ]
         );
+    }
+
+    /// The path of the built-in tool cache npm owns.
+    fn npm_entry(home: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
+        known(home, Os::Linux, env)
+            .into_iter()
+            .find(|c| c.owners.iter().any(|o| o == "npm"))
+            .unwrap()
+            .path
+    }
+
+    /// The npm tool cache for a temp home whose `.npmrc` holds `npmrc`.
+    fn npm_cache_with(npmrc: &str, env: &dyn Fn(&str) -> Option<OsString>) -> (PathBuf, PathBuf) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let home = dir.path().to_path_buf();
+        fs::write(home.join(".npmrc"), npmrc).unwrap();
+        let npm = npm_entry(&home, env);
+        (home, npm)
+    }
+
+    #[test]
+    fn npmrc_cache_moves_the_npm_cache() {
+        let (home, npm) = npm_cache_with("registry=https://x\ncache = ~/npm-cache\n", &no_env);
+        assert_eq!(npm, home.join("npm-cache/_cacache"));
+        let (_, npm) = npm_cache_with("; comment\ncache=\"/abs/c\"\n", &no_env);
+        assert_eq!(npm, Path::new("/abs/c/_cacache"));
+        // The last cache= line wins.
+        let (_, npm) = npm_cache_with("cache=/one\ncache=/two\n", &no_env);
+        assert_eq!(npm, Path::new("/two/_cacache"));
+        // Inline comments end an unquoted value; a quoted one is kept whole.
+        let (_, npm) = npm_cache_with("cache=/x ; note\n", &no_env);
+        assert_eq!(npm, Path::new("/x/_cacache"));
+        let (_, npm) = npm_cache_with("cache=\"/a #b\"\n", &no_env);
+        assert_eq!(npm, Path::new("/a #b/_cacache"));
+        // Look-alike keys don't count.
+        let (home, npm) = npm_cache_with("cache-min=10\n//r/:_authToken=t\n", &no_env);
+        assert_eq!(npm, home.join(".npm/_cacache"));
+    }
+
+    #[test]
+    fn unusable_npmrc_values_fall_back_to_the_default() {
+        for npmrc in [
+            "[sect]\ncache=/in-section\n",
+            "cache=rel/dir\n",
+            "cache=${HOME}/c\n",
+            "# cache=/x\n",
+            "cache=\n",
+        ] {
+            let (home, npm) = npm_cache_with(npmrc, &no_env);
+            assert_eq!(npm, home.join(".npm/_cacache"), "{npmrc}");
+        }
+    }
+
+    #[test]
+    fn npm_variables_win_over_npmrc() {
+        let env = |k: &str| (k == "NPM_CONFIG_CACHE").then(|| OsString::from("/env"));
+        let (_, npm) = npm_cache_with("cache=/rc\n", &env);
+        assert_eq!(npm, Path::new("/env/_cacache"));
+    }
+
+    #[test]
+    fn npm_userconfig_names_another_npmrc() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let rc = dir.path().join("my.npmrc");
+        fs::write(&rc, "cache=/from-userconfig\n").unwrap();
+        let rc_var = rc.clone().into_os_string();
+        let env = |k: &str| (k == "npm_config_userconfig").then(|| rc_var.clone());
+        let npm = npm_entry(Path::new("/nonexistent-home"), &env);
+        assert_eq!(npm, Path::new("/from-userconfig/_cacache"));
     }
 
     #[test]
