@@ -51,6 +51,7 @@ pub(crate) fn measure(root: &Path) -> Measurement {
         out.reclaimable_size += meta.blocks() * BLOCK_BYTES;
     }
     while let Some(dir) = stack.pop() {
+        crate::progress::folder(&dir);
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) => {

@@ -3,7 +3,9 @@
 ## Resume here
 
 v1 (#1) and the full-screen picker (map #15, tickets #16-#23) are done.
-Next ticket: #24 (a progress line while scanning). Start with `next-ticket`.
+Next ticket: #25 (`h` opens a help screen explaining the picker's colors),
+then #26 (the picker trashes through NSFileManager, no Finder sound). Start
+with `next-ticket`.
 
 ## Where things stand
 
@@ -32,6 +34,10 @@ Next ticket: #24 (a progress line while scanning). Start with `next-ticket`.
   `trash_and_report` in `src/main.rs`, after the picker has restored the
   terminal. Ctrl-C while trashing finishes the candidate in progress, lists
   the rest as not reached, and exits non-zero (`src/interrupt.rs`).
+- While scanning, a terminal's stderr shows one progress line (phase,
+  folders read, current folder; `src/progress.rs`), cleared when the scan
+  ends. Not with `--json` or a piped stderr. The scan reports through
+  `progress::phase`/`folder`; a new walk or measuring loop should too.
 - macOS permission (`src/permission.rs`): before a scan first reaches
   Desktop, Documents, or Downloads in a terminal, one notice line on stderr
   (marker `permission-notice-shown` in the state folder; piped runs print it
@@ -81,6 +87,10 @@ Next ticket: #24 (a progress line while scanning). Start with `next-ticket`.
 - Finder trashing runs `osascript` in its own process group, so a
   terminal Ctrl-C can't kill it mid-move. Ctrl-C through the picker's Finder
   path wasn't hand-checked; `clean --trash` (NSFileManager) was.
+- A pty from Python `pty.openpty()` reports width 0 until `TIOCSWINSZ`;
+  the progress line falls back to 80 columns. `clean` on the real home
+  stops at the Full Disk Access question before the picker, so drive the
+  picker in a pty with a temp HOME.
 - A scan of `~/projects` plus `~/Downloads` takes about 25 s in a debug
   build; app caches add about 10 s.
 

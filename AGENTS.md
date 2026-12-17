@@ -43,7 +43,9 @@ artifacts, clutter). It deletes user files, so safety comes first.
   `src/restore.rs` moves trashed candidates back (`restore`), by rename only;
   `src/permission.rs` is the macOS permission notice, the denied-folder
   list, and the Full Disk Access offer (line-based, unit-tested);
-  `src/reclaimable.rs` measures reclaimable size; `src/report.rs` renders
+  `src/reclaimable.rs` measures reclaimable size; `src/progress.rs` is the
+  scan's progress line (a thread-local `Progress` sink set with
+  `with_progress`; the scan calls `progress::phase`/`folder`); `src/report.rs` renders
   human/JSON output; `src/main.rs` is the clap CLI.
 - Integration tests live in `tests/`, with shared helpers in `tests/common/`.
 

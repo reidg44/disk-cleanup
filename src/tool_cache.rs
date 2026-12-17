@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::owner::OwnerCheck;
+use crate::progress::{self, Phase};
 use crate::reclaimable;
 use crate::scan::{Candidate, ClutterKind, ScanReport, sort_largest_first};
 
@@ -201,6 +202,7 @@ pub(crate) fn find_caches(
     already_found: &[PathBuf],
     owner_check: &dyn OwnerCheck,
 ) -> ScanReport {
+    progress::phase(&Phase::Measuring(clutter_kind));
     let mut report = ScanReport::default();
     let mut kept: Vec<&Path> = already_found.iter().map(PathBuf::as_path).collect();
     for cache in caches {

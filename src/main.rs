@@ -9,12 +9,13 @@ use std::time::{Duration, SystemTime};
 use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
     Candidate, Config, Excludes, History, IfMissing, Os, PERMISSION_NOTICE, Picker,
-    RunningProcesses, ScanReport, StopOnCtrlC, SystemTrash, TrashMethod, Which, app_cache_root,
-    app_caches_in, default_config_path, default_history_path, find_app_caches, find_tool_caches,
-    find_unopened_downloads, hidden_note, hide_small_app_caches, home_trash_items,
-    known_tool_caches, notice_marker, notice_once, offer_access, open_full_disk_access, plan,
-    reads_protected, render_denied, render_dry_run, render_human, render_json, render_outcome,
-    render_restore, restore, scan_all, trash_candidates, unreadable_note,
+    RunningProcesses, ScanReport, StopOnCtrlC, SystemTrash, TerminalProgress, TrashMethod, Which,
+    app_cache_root, app_caches_in, default_config_path, default_history_path, find_app_caches,
+    find_tool_caches, find_unopened_downloads, hidden_note, hide_small_app_caches,
+    home_trash_items, known_tool_caches, notice_marker, notice_once, offer_access,
+    open_full_disk_access, plan, reads_protected, render_denied, render_dry_run, render_human,
+    render_json, render_outcome, render_restore, restore, scan_all, trash_candidates,
+    unreadable_note, with_progress,
 };
 
 /// Find and reclaim disk space from caches, build artifacts, and other clutter.
@@ -117,7 +118,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
 
     match cli.command {
         Command::Scan { roots, json } => {
-            let report = scan(&setup, &roots)?;
+            let report = scan(&setup, &roots, !json)?;
             if json {
                 println!("{}", render_json(&report));
                 print_unreadable_note(&report);
@@ -205,7 +206,7 @@ enum Mode {
 
 /// `clean` in the given mode.
 fn run_clean(setup: &Setup, roots: &RootArgs, mode: Mode) -> Result<ExitCode, String> {
-    let mut report = scan(setup, roots)?;
+    let mut report = scan(setup, roots, true)?;
     // Before the picker, so a rescan after granting Full Disk Access feeds
     // it. Only the picker asks; a dry run and --trash just list.
     let offer = if matches!(mode, Mode::Picker) {
@@ -296,7 +297,10 @@ fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>, method: TrashMeth
 /// caches, and the system's cache location (plus the config's) for app
 /// caches. `--root` wins over the config's roots, which win over the home
 /// folder; it doesn't change where caches or downloads are.
-fn scan(setup: &Setup, roots: &RootArgs) -> Result<ScanReport, String> {
+///
+/// With `show_progress`, and stderr a terminal, a progress line on stderr
+/// shows what the scan is reading; it is cleared before this returns.
+fn scan(setup: &Setup, roots: &RootArgs, show_progress: bool) -> Result<ScanReport, String> {
     let (scan_roots, from_config) = match (&roots.scan_roots, &setup.config.scan_roots) {
         (flags, _) if !flags.is_empty() => (flags.clone(), false),
         (_, Some(configured)) => (configured.clone(), true),
@@ -332,8 +336,19 @@ fn scan(setup: &Setup, roots: &RootArgs) -> Result<ScanReport, String> {
             eprintln!("{notice}");
         }
     }
+    let find = || find_all(setup, &scan_roots);
+    Ok(if show_progress && std::io::stderr().is_terminal() {
+        with_progress(Box::new(TerminalProgress::new(&setup.home)), find)
+    } else {
+        find()
+    })
+}
+
+/// Every candidate under `scan_roots`, in `~/Downloads`, and in the tool
+/// caches and app caches: the scan itself, after [`scan`]'s checks.
+fn find_all(setup: &Setup, scan_roots: &[PathBuf]) -> ScanReport {
     let config = &setup.config;
-    let mut report = scan_all(&scan_roots, &setup.excludes, Some(config.large_file_min));
+    let mut report = scan_all(scan_roots, &setup.excludes, Some(config.large_file_min));
     let downloads = setup.home.join("Downloads");
     let downloads = downloads.canonicalize().unwrap_or(downloads);
     report.merge(find_unopened_downloads(
@@ -383,7 +398,7 @@ fn scan(setup: &Setup, roots: &RootArgs) -> Result<ScanReport, String> {
     report.drop_inside_caches(&cache_folders);
     report.merge(tool_caches);
     report.merge(app_caches);
-    Ok(report)
+    report
 }
 
 /// The paths of `report`'s candidates.
@@ -448,7 +463,7 @@ fn ask_for_access(
         return Ok(None);
     }
     let mut rescanned = None;
-    let mut rescan = || match scan(setup, roots) {
+    let mut rescan = || match scan(setup, roots, true) {
         Ok(again) => {
             if offer == Offer::AndPrintRescan {
                 print_human(&again);

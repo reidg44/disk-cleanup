@@ -15,6 +15,7 @@ mod owner;
 mod permission;
 mod picker;
 mod plan;
+mod progress;
 mod reclaimable;
 mod report;
 mod restore;
@@ -45,6 +46,7 @@ pub use picker::{
     Action, Entry, GroupStats, IN_USE_MESSAGE, Key, NOTHING_TICKED_MESSAGE, Picker, Refusal, Row,
 };
 pub use plan::{TrashOutcome, TrashPlan, plan, trash_candidates};
+pub use progress::{Phase, Progress, TerminalProgress, render_progress, with_progress};
 pub use report::{
     hidden_note, render_dry_run, render_human, render_json, render_outcome, render_restore,
     unreadable_note,

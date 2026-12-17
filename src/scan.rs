@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::exclude::Excludes;
 use crate::large_file;
+use crate::progress::{self, Phase};
 use crate::reclaimable;
 
 /// One of the categories of clutter. The picker shows groups in this order.
@@ -275,6 +276,7 @@ pub fn scan(scan_root: &Path, excludes: &Excludes) -> ScanReport {
 /// [`scan`], plus files of at least `large_file_min` reclaimable size as
 /// large files. A file inside a build artifact is never a large file.
 fn walk(scan_root: &Path, excludes: &Excludes, large_file_min: Option<u64>) -> ScanReport {
+    progress::phase(&Phase::Scanning(scan_root.to_path_buf()));
     walk_tree(scan_root, excludes, |found, report| match found {
         Found::BuildArtifact(path) => {
             let measured = reclaimable::measure(&path);
@@ -323,6 +325,7 @@ pub(crate) fn walk_tree(
     }
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
+        progress::folder(&dir);
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if dir == root && e.kind() == io::ErrorKind::NotFound => break,

@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use crate::exclude::Excludes;
+use crate::progress::{self, Phase};
 use crate::reclaimable;
 use crate::scan::{Candidate, ClutterKind, Found, ScanReport, walk_tree};
 
@@ -54,6 +55,7 @@ pub fn find_unopened_downloads(
     min: u64,
     cutoff: SystemTime,
 ) -> ScanReport {
+    progress::phase(&Phase::Downloads(downloads.to_path_buf()));
     walk_tree(downloads, excludes, |found, report| {
         let Found::File(entry) = found else { return };
         let unopened = entry

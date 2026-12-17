@@ -21,6 +21,11 @@ disk-cleanup restore PATH...       # put back these original paths
 disk-cleanup restore --dry-run     # list what would be put back
 ```
 
+While `scan` and `clean` scan, a line on stderr shows the step, how many
+folders have been read, and the one being read now. It shows only in a
+terminal (never with `--json` or when stderr is piped) and is cleared when
+the scan ends.
+
 In a terminal, `clean` opens the full-screen picker: candidates grouped by
 clutter kind, largest first, with build artifacts of dormant projects and
 tool caches pre-ticked. A details box at the bottom says what's under the
