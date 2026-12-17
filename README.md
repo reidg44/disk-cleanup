@@ -40,6 +40,7 @@ cursor and why it is or isn't pre-ticked.
 | `/` | filter by path (Enter keeps it, Esc clears it) |
 | Enter | open the confirm dialog |
 | `q`, Esc, Ctrl-C | quit, trashing nothing |
+| `h` | help: what each color means, and the keys (any key closes it) |
 
 App caches and large files are never pre-ticked and `a` skips them: tick
 them one by one. In-use rows can't be ticked. In the confirm dialog ("Trash N

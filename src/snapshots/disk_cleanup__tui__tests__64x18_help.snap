@@ -1,0 +1,22 @@
+---
+source: src/tui.rs
+expression: "render(&screen, 64, 18).backend()"
+---
+" disk-cleanup clean   Ticked: 3 · 15.4 GB                       "
+"┌ C┌ Help ──────────────────────────────────────────────────┐──┐"
+"│▾ │ What the colors mean                                   │  │"
+"│  │  Build artifacts  Tool caches  App caches  Large files │  │"
+"│  │   1.2 GB  1 GB or more                                 │  │"
+"│  │  12.4 GB  10 GB or more                                │  │"
+"│▾ │  [x]      ticked: trashed when you confirm             │  │"
+"│  │  [ ]      not ticked                                   │  │"
+"│  │  [-] in use  its owner is running; can't be ticked     │  │"
+"│▾ │  cursor   the row the keys act on                      │  │"
+"│  │                                                        │ex│"
+"└──│ Keys                                                   │──┘"
+"┌ D│  ↑↓ move  ←→ fold  Space tick  a all  n none           │──┐"
+"│Bu│  / filter  Enter trash…  q quit  h this help           │  │"
+"│2/│                                                        │  │"
+"│Sp│ Any key closes this.                                   │ic│"
+"└──└────────────────────────────────────────────────────────┘──┘"
+"↑↓←→ move · Space tick · a n · / filter · Enter · q · h help    "

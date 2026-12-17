@@ -1,7 +1,8 @@
 //! The full-screen picker: the terminal side of [`Picker`].
 //!
 //! [`to_key`] turns a terminal key event into a [`Key`], [`Screen`] adds the
-//! confirm dialog (#20) and the too-small screen to the picker's state, and
+//! confirm dialog (#20), the help screen (#25) and the too-small screen to
+//! the picker's state, and
 //! [`draw`] renders it all in the A+ layout (#18) with named ANSI colors only,
 //! so light and dark themes pick their own shades. [`run`] is the thin event
 //! loop; it is the only part that needs a real terminal, so it isn't tested.
@@ -31,6 +32,9 @@ pub const MIN_HEIGHT: u16 = 10;
 
 /// Width of the confirm dialog, border included.
 const DIALOG_WIDTH: u16 = 44;
+
+/// Width of the help screen, border included: fits [`MIN_WIDTH`].
+const HELP_WIDTH: u16 = 58;
 
 /// The key a terminal key event stands for, or `None` for a key the picker
 /// ignores. Only presses count: a release or repeat event is dropped, so a
@@ -69,11 +73,12 @@ pub enum Outcome {
 }
 
 /// The full-screen picker's state: the picker, and whether the confirm
-/// dialog is open.
+/// dialog or the help screen is open.
 #[derive(Debug, Clone)]
 pub struct Screen {
     picker: Picker,
     confirming: bool,
+    helping: bool,
 }
 
 impl Screen {
@@ -83,6 +88,7 @@ impl Screen {
         Self {
             picker,
             confirming: false,
+            helping: false,
         }
     }
 
@@ -98,16 +104,31 @@ impl Screen {
         self.confirming
     }
 
+    /// Whether the help screen is open.
+    #[must_use]
+    pub fn is_helping(&self) -> bool {
+        self.helping
+    }
+
     /// Reacts to one key. On a screen smaller than [`MIN_WIDTH`] x
     /// [`MIN_HEIGHT`] (`too_small`), only `q` and Ctrl-C act. In the confirm
     /// dialog only `y` trashes; `n`, Esc and Enter go back to the picker with
-    /// the ticks kept, and `q` and Ctrl-C quit.
+    /// the ticks kept, and `q` and Ctrl-C quit. `h` opens the help screen
+    /// (unless a filter is being typed, where it is part of the filter); any
+    /// key but Ctrl-C then only closes it, and Ctrl-C quits.
     pub fn handle(&mut self, key: Key, too_small: bool) -> Outcome {
         if too_small {
             return match key {
                 Key::Char('q') | Key::CtrlC => Outcome::Quit,
                 _ => Outcome::Continue,
             };
+        }
+        if self.helping {
+            if key == Key::CtrlC {
+                return Outcome::Quit;
+            }
+            self.helping = false;
+            return Outcome::Continue;
         }
         if self.confirming {
             match key {
@@ -116,6 +137,10 @@ impl Screen {
                 Key::Char('q') | Key::CtrlC => return Outcome::Quit,
                 _ => {}
             }
+            return Outcome::Continue;
+        }
+        if key == Key::Char('h') && !self.picker.is_typing_filter() {
+            self.helping = true;
             return Outcome::Continue;
         }
         match self.picker.handle(key) {
@@ -196,6 +221,9 @@ pub fn draw(frame: &mut Frame, screen: &Screen) {
     frame.render_widget(hint_line(picker, hints.width), hints);
     if screen.confirming {
         draw_dialog(frame, picker, area);
+    }
+    if screen.helping {
+        draw_help(frame, area);
     }
 }
 
@@ -290,18 +318,17 @@ fn row_line(row: &Row, width: usize) -> Line<'static> {
     );
     if c.in_use {
         return Line::from(vec![
-            Span::raw(format!(
+            in_use_text(format!(
                 "    [-] {:>8}  {path}",
                 human_size(c.reclaimable_size)
-            ))
-            .dark_gray(),
-            Span::raw(note).red(),
+            )),
+            in_use_note(note),
         ]);
     }
     let mark = if row.ticked {
-        Span::raw("[x]").green().bold()
+        ticked_mark()
     } else {
-        Span::raw("[ ]").dark_gray()
+        unticked_mark()
     };
     Line::from(vec![
         Span::raw("    "),
@@ -310,6 +337,26 @@ fn row_line(row: &Row, width: usize) -> Line<'static> {
         size_span(c.reclaimable_size),
         Span::raw(format!("  {path}")),
     ])
+}
+
+/// A ticked row's mark: bold green.
+fn ticked_mark() -> Span<'static> {
+    Span::raw("[x]").green().bold()
+}
+
+/// An unticked row's mark: grey.
+fn unticked_mark() -> Span<'static> {
+    Span::raw("[ ]").dark_gray()
+}
+
+/// An in-use row's text: all grey.
+fn in_use_text(text: String) -> Span<'static> {
+    Span::raw(text).dark_gray()
+}
+
+/// An in-use row's "in use" note: red.
+fn in_use_note(note: &'static str) -> Span<'static> {
+    Span::raw(note).red()
 }
 
 /// The cursor row: one full-width bar, bold white on blue, whatever the
@@ -451,7 +498,7 @@ fn hint_line(picker: &Picker, width: u16) -> Line<'static> {
     let mut spans = if width < 80 {
         vec![
             key("↑↓←→"),
-            words(" move/fold · "),
+            words(" move · "),
             key("Space"),
             words(" tick · "),
             key("a n"),
@@ -461,13 +508,14 @@ fn hint_line(picker: &Picker, width: u16) -> Line<'static> {
             key("Enter"),
             words(" · "),
             key("q"),
+            words(" · "),
+            key("h"),
+            words(" help"),
         ]
     } else {
         vec![
-            key("↑↓"),
-            words(" move  "),
-            key("←→"),
-            words(" fold  "),
+            key("↑↓←→"),
+            words(" move/fold  "),
             key("Space"),
             words(" tick  "),
             key("a"),
@@ -479,7 +527,9 @@ fn hint_line(picker: &Picker, width: u16) -> Line<'static> {
             key("Enter"),
             words(" trash…  "),
             key("q"),
-            words(" quit"),
+            words(" quit  "),
+            key("h"),
+            words(" help"),
         ]
     };
     if !picker.filter().is_empty() {
@@ -549,6 +599,113 @@ fn draw_dialog(frame: &mut Frame, picker: &Picker, area: Rect) {
         ),
         rect,
     );
+}
+
+/// The help screen, centered over the picker: what each color means, each
+/// shown in the color the picker draws it in, then the keys. Any key closes
+/// it.
+fn draw_help(frame: &mut Frame, area: Rect) {
+    let lines = help_lines();
+    let height = u16::try_from(lines.len() + 2)
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let width = HELP_WIDTH.min(area.width);
+    let rect = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, rect);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_style(Style::new().cyan())
+                .title(Line::from(" Help ").bold()),
+        ),
+        rect,
+    );
+}
+
+/// The help screen's lines. Every sample comes from the function that draws
+/// that thing in the picker, so the help can't drift from it.
+fn help_lines() -> Vec<Line<'static>> {
+    let words = |s: &'static str| Span::raw(s);
+    let key = |s: &'static str| Span::raw(s).cyan().bold();
+    let mut kinds = vec![words(" ")];
+    for kind in [
+        ClutterKind::BuildArtifact,
+        ClutterKind::ToolCache,
+        ClutterKind::AppCache,
+        ClutterKind::LargeFile,
+    ] {
+        kinds.push(words(" "));
+        kinds.push(Span::raw(group_name(kind)).fg(kind_color(kind)).bold());
+        kinds.push(words(" "));
+    }
+    vec![
+        Line::from(" What the colors mean").bold(),
+        Line::from(kinds),
+        Line::from(vec![
+            words(" "),
+            size_span(1_200_000_000),
+            words("  1 GB or more"),
+        ]),
+        Line::from(vec![
+            words(" "),
+            size_span(12_400_000_000),
+            words("  10 GB or more"),
+        ]),
+        Line::from(vec![
+            words("  "),
+            ticked_mark(),
+            words("      ticked: trashed when you confirm"),
+        ]),
+        Line::from(vec![
+            words("  "),
+            unticked_mark(),
+            words("      not ticked"),
+        ]),
+        Line::from(vec![
+            words("  "),
+            in_use_text("[-]".to_owned()),
+            in_use_note(" in use"),
+            words("  its owner is running; can't be ticked"),
+        ]),
+        Line::from(vec![
+            words("  "),
+            Span::styled("cursor", cursor_bar(&Line::from("cursor"), 6).style),
+            words("   the row the keys act on"),
+        ]),
+        Line::from(""),
+        Line::from(" Keys").bold(),
+        Line::from(vec![
+            words("  "),
+            key("↑↓"),
+            words(" move  "),
+            key("←→"),
+            words(" fold  "),
+            key("Space"),
+            words(" tick  "),
+            key("a"),
+            words(" all  "),
+            key("n"),
+            words(" none"),
+        ]),
+        Line::from(vec![
+            words("  "),
+            key("/"),
+            words(" filter  "),
+            key("Enter"),
+            words(" trash…  "),
+            key("q"),
+            words(" quit  "),
+            key("h"),
+            words(" this help"),
+        ]),
+        Line::from(""),
+        Line::from(" Any key closes this.").dim(),
+    ]
 }
 
 /// A group's name in the picker: short, so a header has room for its
@@ -849,17 +1006,23 @@ mod tests {
         ]);
     }
 
-    /// Where `text` first shows in `buffer`, as (x, y).
-    fn find(buffer: &Buffer, text: &str) -> (u16, u16) {
+    /// Where `text` first shows in `buffer` at or below line `top`, as
+    /// (x, y).
+    fn try_find(buffer: &Buffer, text: &str, top: u16) -> Option<(u16, u16)> {
         let area = buffer.area;
-        for y in 0..area.height {
+        for y in top..area.height {
             let line: String = (0..area.width).map(|x| buffer[(x, y)].symbol()).collect();
             if let Some(byte) = line.find(text) {
                 let x = line[..byte].chars().count();
-                return (u16::try_from(x).unwrap(), y);
+                return Some((u16::try_from(x).unwrap(), y));
             }
         }
-        panic!("{text:?} isn't on screen");
+        None
+    }
+
+    /// Where `text` first shows in `buffer`, as (x, y).
+    fn find(buffer: &Buffer, text: &str) -> (u16, u16) {
+        try_find(buffer, text, 0).unwrap_or_else(|| panic!("{text:?} isn't on screen"))
     }
 
     #[test]
@@ -901,5 +1064,133 @@ mod tests {
     fn long_paths_keep_their_end() {
         assert_eq!(fit("/a/b/c", 10), "/a/b/c");
         assert_eq!(fit("/Users/me/projects/target", 10), "…ts/target");
+    }
+
+    /// What a key may change in the picker, to check help leaves it alone.
+    fn state(screen: &Screen) -> (usize, Vec<Entry>, usize, String, bool) {
+        let p = screen.picker();
+        (
+            p.cursor(),
+            p.visible(),
+            p.ticked_count(),
+            p.filter().to_owned(),
+            p.is_collapsed(ClutterKind::ToolCache),
+        )
+    }
+
+    #[test]
+    fn h_opens_help_and_any_key_closes_it_without_acting() {
+        // Cursor moved, a group folded, a filter set: help must keep them.
+        let keys = [
+            Key::Down,
+            Key::Down,
+            Key::Down,
+            Key::Down,
+            Key::Left,
+            Key::Char('/'),
+            Key::Char('e'),
+            Key::Enter,
+        ];
+        for key in [
+            Key::Space,
+            Key::Char('q'),
+            Key::Enter,
+            Key::Esc,
+            Key::Char('a'),
+            Key::Char('n'),
+            Key::Char('h'),
+            Key::Down,
+            Key::Char('/'),
+        ] {
+            let mut screen = screen_after(&keys);
+            let before = state(&screen);
+            assert_eq!(screen.handle(Key::Char('h'), false), Outcome::Continue);
+            assert!(screen.is_helping());
+            assert_eq!(screen.handle(key, false), Outcome::Continue, "{key:?}");
+            assert!(!screen.is_helping(), "{key:?} closes help");
+            assert!(!screen.is_confirming(), "{key:?}");
+            assert!(!screen.picker().is_typing_filter(), "{key:?}");
+            assert_eq!(state(&screen), before, "{key:?} changed nothing");
+        }
+    }
+
+    #[test]
+    fn ctrl_c_in_help_still_quits() {
+        let mut screen = screen_after(&[Key::Char('h')]);
+        assert_eq!(screen.handle(Key::CtrlC, false), Outcome::Quit);
+    }
+
+    #[test]
+    fn h_while_typing_a_filter_is_part_of_the_filter() {
+        let screen = screen_after(&[Key::Char('/'), Key::Char('h')]);
+        assert!(!screen.is_helping());
+        assert_eq!(screen.picker().filter(), "h");
+    }
+
+    #[test]
+    fn h_in_the_confirm_dialog_does_nothing() {
+        let mut screen = screen_after(&[Key::Enter]);
+        assert_eq!(screen.handle(Key::Char('h'), false), Outcome::Continue);
+        assert!(screen.is_confirming());
+        assert!(!screen.is_helping());
+    }
+
+    #[test]
+    fn help_samples_use_the_pickers_own_colors() {
+        let screen = screen_after(&[Key::Char('h')]);
+        let terminal = render(&screen, 80, 24);
+        let buffer = terminal.backend().buffer();
+        let (_, top) = find(buffer, " Help ");
+        // Search only the help box, below its title.
+        let help = |text: &str| {
+            let (x, y) = try_find(buffer, text, top + 1)
+                .unwrap_or_else(|| panic!("{text:?} isn't in the help"));
+            buffer[(x, y)].style()
+        };
+        for kind in [
+            ClutterKind::BuildArtifact,
+            ClutterKind::ToolCache,
+            ClutterKind::AppCache,
+            ClutterKind::LargeFile,
+        ] {
+            assert_eq!(
+                help(group_name(kind)).fg,
+                Some(kind_color(kind)),
+                "{kind:?}"
+            );
+        }
+        assert_eq!(help("1.2 GB").fg, size_span(1_200_000_000).style.fg);
+        assert_eq!(help("12.4 GB").fg, size_span(12_400_000_000).style.fg);
+        assert_eq!(help("[x]").fg, ticked_mark().style.fg);
+        assert_eq!(help("[ ]").fg, unticked_mark().style.fg);
+        assert_eq!(help("[-]").fg, Some(Color::DarkGray));
+        assert_eq!(help("in use").fg, Some(Color::Red));
+        let cursor = help("cursor");
+        assert_eq!(
+            (cursor.fg, cursor.bg),
+            (Some(Color::White), Some(Color::Blue))
+        );
+    }
+
+    #[test]
+    fn help_snapshots() {
+        let screen = screen_after(&[Key::Char('h')]);
+        insta::assert_snapshot!("80x24_help", render(&screen, 80, 24).backend());
+        insta::assert_snapshot!("64x18_help", render(&screen, 64, 18).backend());
+    }
+
+    /// The hint line at `width`, as text.
+    fn hints(width: u16) -> String {
+        let terminal = render(&Screen::new(sample()), width, 24);
+        let buffer = terminal.backend().buffer();
+        (0..width).map(|x| buffer[(x, 23)].symbol()).collect()
+    }
+
+    #[test]
+    fn the_hint_line_names_h_and_fits() {
+        for width in [MIN_WIDTH, 64, 79, 80, 100] {
+            let line = hints(width);
+            assert!(line.trim_end().ends_with("h help"), "{width}: {line:?}");
+        }
     }
 }

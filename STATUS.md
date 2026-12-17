@@ -3,9 +3,8 @@
 ## Resume here
 
 v1 (#1) and the full-screen picker (map #15, tickets #16-#23) are done.
-Next ticket: #25 (`h` opens a help screen explaining the picker's colors),
-then #26 (the picker trashes through NSFileManager, no Finder sound). Start
-with `next-ticket`.
+Next ticket: #26 (the picker trashes through NSFileManager, so no Finder
+Trash sound; rewrites ADR 0003). Start with `next-ticket`.
 
 ## Where things stand
 
@@ -26,7 +25,8 @@ with `next-ticket`.
   counted (tool caches too, in the shared `find_caches`).
 - `disk-cleanup clean` in a terminal opens the full-screen picker
   (`src/tui.rs` on top of `Picker` in `src/picker.rs`): groups by clutter
-  kind, a Details box, and a confirm dialog where only `y` trashes. In-use
+  kind, a Details box, a confirm dialog where only `y` trashes, and a help
+  screen on `h` (colors and keys; any key but Ctrl-C only closes it). In-use
   rows can't be ticked. App caches and large files are never pre-ticked and
   "a" skips them (`ClutterKind::ticked_by_all`). Without a terminal, or with
   `--no-picker`, it's a dry run; `--trash` trashes the pre-tickable set
