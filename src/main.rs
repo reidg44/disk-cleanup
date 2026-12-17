@@ -355,7 +355,10 @@ fn scan(setup: &Setup, roots: &RootArgs) -> Result<ScanReport, String> {
     // The config's app caches come first, so their owner wins over the one
     // a folder name points to.
     let mut app_locations = setup.config.app_caches.clone();
-    let (found, skipped_root) = app_caches_in(&app_cache_root(&setup.home, Os::current(), &env));
+    let (found, skipped_root) = app_caches_in(
+        &app_cache_root(&setup.home, Os::current(), &env),
+        Os::current(),
+    );
     app_locations.extend(found);
     let mut app_caches = find_app_caches(
         &app_locations,

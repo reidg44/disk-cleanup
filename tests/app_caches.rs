@@ -44,7 +44,7 @@ fn mac_home() -> (TempDir, PathBuf) {
 }
 
 fn mac_locations(home: &Path) -> Vec<CacheLocation> {
-    let (found, skipped) = app_caches_in(&app_cache_root(home, Os::MacOs, &|_| None));
+    let (found, skipped) = app_caches_in(&app_cache_root(home, Os::MacOs, &|_| None), Os::MacOs);
     assert_eq!(skipped.unreadable, 0);
     found
 }
@@ -85,11 +85,74 @@ fn linux_app_caches_live_in_xdg_cache_home() {
     write_file(&home.join("xc/spotify/data"), 10);
     let xdg = home.join("xc");
     let env = |k: &str| (k == "XDG_CACHE_HOME").then(|| xdg.clone().into_os_string());
-    let (found, _skipped) = app_caches_in(&app_cache_root(&home, Os::Linux, &env));
+    let (found, _skipped) = app_caches_in(&app_cache_root(&home, Os::Linux, &env), Os::Linux);
     assert_eq!(
         found,
         vec![CacheLocation::new(home.join("xc/spotify"), &["spotify"])]
     );
+}
+
+/// A canonical temp home whose Linux cache location holds Firefox's
+/// (`mozilla`) and Chrome's (`google-chrome`) app caches.
+fn linux_home() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    write_file(&home.join(".cache/mozilla/firefox/x"), 10);
+    write_file(&home.join(".cache/google-chrome/Default/y"), 10);
+    (dir, home)
+}
+
+fn linux_locations(home: &Path) -> Vec<CacheLocation> {
+    app_caches_in(&app_cache_root(home, Os::Linux, &|_| None), Os::Linux).0
+}
+
+fn in_use(report: &ScanReport) -> Vec<(String, bool)> {
+    report
+        .candidates
+        .iter()
+        .map(|c| {
+            let name = c.path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, c.in_use)
+        })
+        .collect()
+}
+
+#[test]
+fn a_linux_app_cache_is_in_use_while_its_mapped_process_runs() {
+    let (_dir, home) = linux_home();
+    let report = find_app_caches(&linux_locations(&home), &[], &[], &Running(vec!["firefox"]));
+    assert_eq!(
+        in_use(&report),
+        vec![
+            ("google-chrome".to_owned(), false),
+            ("mozilla".to_owned(), true),
+        ]
+    );
+    let report = find_app_caches(&linux_locations(&home), &[], &[], &Running(vec!["chrome"]));
+    assert_eq!(
+        in_use(&report),
+        vec![
+            ("google-chrome".to_owned(), true),
+            ("mozilla".to_owned(), false),
+        ]
+    );
+}
+
+#[test]
+fn a_config_app_cache_keeps_the_owner_the_config_names() {
+    let (_dir, home) = linux_home();
+    let mozilla = home.join(".cache/mozilla");
+    // The config's app caches come first, as in `scan`.
+    let mut locations = vec![CacheLocation::new(mozilla.clone(), &["made-up-owner"])];
+    locations.extend(linux_locations(&home));
+    let report = find_app_caches(&locations, &[], &[], &Running(vec!["firefox"]));
+    let found = report
+        .candidates
+        .iter()
+        .find(|c| c.path == mozilla)
+        .unwrap();
+    assert_eq!(found.owners, vec!["made-up-owner"]);
+    assert!(!found.in_use);
 }
 
 #[test]

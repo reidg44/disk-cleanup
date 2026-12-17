@@ -2,9 +2,9 @@
 
 ## Resume here
 
-v1 (#1) is done. Next ticket: #12 (Linux: map app-cache folder names to
-process names). A full-screen TUI picker is planned in
-the wayfinder map #15, and every decision on it is made: ratatui +
+v1 (#1) is done, and so is #12 (Linux app-cache owner map). Next ticket:
+#21 (TUI: picker state model driven by keys). The full-screen TUI picker is
+planned in the wayfinder map #15, and every decision on it is made: ratatui +
 crossterm (#16), scope and keys (#17), layout A+ (#18; prototype on
 branch `prototype/18-tui-layout`, never merged), testing (#19) and the
 confirm step (#20). Build tickets: #21 (state model), #22 (full-screen
@@ -22,7 +22,9 @@ picker, blocked by #21), #23 (Ctrl-C while trashing).
   snapshot, plus `lsappinfo list` on macOS for app names and bundle ids;
   names compare in lower case).
 - App cache owners come from the folder name: the whole name, plus its last
-  dot-part for a bundle id (`com.spotify.client` → `client`). App caches skip
+  dot-part for a bundle id (`com.spotify.client` → `client`). On Linux,
+  `LINUX_OWNERS` in `src/app_cache.rs` adds process names for folders that
+  don't match their app (`mozilla` → `firefox`, `thunderbird`). App caches skip
   every tool cache location, and folders that can't be read are skipped and
   counted (tool caches too, in the shared `find_caches`).
 - `disk-cleanup clean` in a terminal opens the picker (`src/picker.rs`),

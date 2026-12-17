@@ -41,15 +41,15 @@ pub fn root(home: &Path, os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> Path
     os_cache_dir(home, os, env)
 }
 
-/// One app cache per folder directly inside `root`, owned by the app its
-/// name points to (see [`owners_from_name`]). Files and symlinks aren't app
-/// caches.
+/// One app cache per folder directly inside `root` (the cache location on
+/// `os`), owned by the app its name points to (see [`owners_from_name`]).
+/// Files and symlinks aren't app caches.
 ///
 /// Returns the app caches, by path, and a report with no candidates that
 /// counts `root` as skipped when it exists but can't be read. A missing
 /// `root` holds none. Changes nothing on disk.
 #[must_use]
-pub fn in_folder(root: &Path) -> (Vec<CacheLocation>, ScanReport) {
+pub fn in_folder(root: &Path, os: Os) -> (Vec<CacheLocation>, ScanReport) {
     let mut skipped = ScanReport::default();
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
@@ -67,7 +67,7 @@ pub fn in_folder(root: &Path) -> (Vec<CacheLocation>, ScanReport) {
             let name = e.file_name().to_string_lossy().into_owned();
             CacheLocation {
                 path: e.path(),
-                owners: owners_from_name(&name),
+                owners: owners_from_name(&name, os),
             }
         })
         .collect();
@@ -75,18 +75,39 @@ pub fn in_folder(root: &Path) -> (Vec<CacheLocation>, ScanReport) {
     (caches, skipped)
 }
 
-/// The owner names an app cache folder's name points to. On macOS the name
-/// is usually the app's bundle id (`com.spotify.client`): the bundle id
-/// matches a running app, and its last part (`client`) a running process of
-/// that name. Any other name (`Google`, `spotify` on Linux) is the app's or
-/// process's name. A stray match only marks a cache in use, the safe side.
+/// Linux app cache folders whose name isn't their app's process name, with
+/// the process names that own them.
+const LINUX_OWNERS: &[(&str, &[&str])] = &[
+    ("mozilla", &["firefox", "thunderbird"]),
+    ("google-chrome", &["chrome"]),
+    ("chromium", &["chromium", "chromium-browser"]),
+    ("BraveSoftware", &["brave"]),
+    ("microsoft-edge", &["msedge"]),
+];
+
+/// The owner names an app cache folder's name points to on `os`. On macOS
+/// the name is usually the app's bundle id (`com.spotify.client`): the bundle
+/// id matches a running app, and its last part (`client`) a running process
+/// of that name. Any other name (`Google`, `spotify` on Linux) is the app's
+/// or process's name. On Linux a folder in [`LINUX_OWNERS`] (`mozilla`) also
+/// gets its app's process names (`firefox`). A stray match only marks a
+/// cache in use, the safe side.
 #[must_use]
-pub fn owners_from_name(name: &str) -> Vec<String> {
+pub fn owners_from_name(name: &str, os: Os) -> Vec<String> {
     let mut owners = vec![name.to_owned()];
     if let Some((_, last)) = name.rsplit_once('.')
         && !last.is_empty()
     {
         owners.push(last.to_owned());
+    }
+    if os == Os::Linux
+        && let Some((_, extra)) = LINUX_OWNERS.iter().find(|(folder, _)| *folder == name)
+    {
+        for owner in *extra {
+            if !owners.iter().any(|o| o == owner) {
+                owners.push((*owner).to_owned());
+            }
+        }
     }
     owners
 }
@@ -122,12 +143,34 @@ mod tests {
 
     #[test]
     fn bundle_ids_add_their_last_part() {
+        for os in [Os::MacOs, Os::Linux] {
+            assert_eq!(
+                owners_from_name("com.spotify.client", os),
+                vec!["com.spotify.client", "client"]
+            );
+            assert_eq!(owners_from_name("Google", os), vec!["Google"]);
+            assert_eq!(owners_from_name("trailing.", os), vec!["trailing."]);
+        }
+    }
+
+    #[test]
+    fn linux_folders_in_the_map_add_their_process_names() {
+        let owners = |name| owners_from_name(name, Os::Linux);
+        assert_eq!(owners("mozilla"), vec!["mozilla", "firefox", "thunderbird"]);
+        assert_eq!(owners("google-chrome"), vec!["google-chrome", "chrome"]);
+        assert_eq!(owners("chromium"), vec!["chromium", "chromium-browser"]);
+        assert_eq!(owners("BraveSoftware"), vec!["BraveSoftware", "brave"]);
+        assert_eq!(owners("microsoft-edge"), vec!["microsoft-edge", "msedge"]);
+        assert_eq!(owners("spotify"), vec!["spotify"]);
+    }
+
+    #[test]
+    fn macos_owners_ignore_the_linux_map() {
+        assert_eq!(owners_from_name("mozilla", Os::MacOs), vec!["mozilla"]);
         assert_eq!(
-            owners_from_name("com.spotify.client"),
-            vec!["com.spotify.client", "client"]
+            owners_from_name("google-chrome", Os::MacOs),
+            vec!["google-chrome"]
         );
-        assert_eq!(owners_from_name("Google"), vec!["Google"]);
-        assert_eq!(owners_from_name("trailing."), vec!["trailing."]);
     }
 
     #[test]
@@ -144,7 +187,7 @@ mod tests {
     #[test]
     fn a_missing_root_holds_nothing() {
         let dir = tempfile::TempDir::new().unwrap();
-        let (found, skipped) = in_folder(&dir.path().join("none"));
+        let (found, skipped) = in_folder(&dir.path().join("none"), Os::Linux);
         assert_eq!(found, Vec::new());
         assert_eq!(skipped.unreadable, 0);
     }
