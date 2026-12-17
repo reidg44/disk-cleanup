@@ -4,9 +4,10 @@
 
 v1 (#1) is done. Next ticket: #12 (Linux: map app-cache folder names to
 process names). A full-screen TUI picker is planned in
-the wayfinder map #15: ratatui + crossterm (#16), the picker's scope
-and keys (#17), testing (#19) and the confirm step (#20) are decided.
-Open decision: #18 (layout prototype); build tickets follow it.
+the wayfinder map #15, and every decision on it is made: ratatui +
+crossterm (#16), scope and keys (#17), layout A+ (#18; prototype on
+branch `prototype/18-tui-layout`, never merged), testing (#19) and the
+confirm step (#20). Next on the map: split it into build tickets.
 
 ## Where things stand
 
