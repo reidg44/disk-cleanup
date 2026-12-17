@@ -58,12 +58,10 @@ folder is skipped. Ctrl-C while trashing finishes the candidate in progress,
 then stops: the rest stay where they are, the report lists them as not
 trashed, and the exit code is non-zero.
 
-On macOS the picker trashes through Finder, so Finder's "Put Back" works
-(macOS asks once to let your terminal control Finder; if you say no, it
-trashes without "Put Back"). `--trash` never asks, so it trashes without
-"Put Back". Either way, `disk-cleanup restore` moves candidates back from the
-Trash. It never replaces something that is at the original path now; it
-leaves that candidate in the Trash and says so. Candidates trashed before the
+Trashing plays no sound, and Finder's "Put Back" doesn't work for trashed
+candidates: `disk-cleanup restore` moves them back from the Trash. It never
+replaces something that is at the original path now; it leaves that
+candidate in the Trash and says so. Candidates trashed before the
 history recorded where they landed are found by name and exact size, which
 needs your terminal to have Full Disk Access on macOS.
 

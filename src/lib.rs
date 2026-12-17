@@ -56,4 +56,4 @@ pub use scan::{Candidate, ClutterKind, HiddenAppCaches, ScanReport, scan, scan_a
 pub use tool_cache::{
     CacheLocation, Os, TOOL_CACHE_VARS, find as find_tool_caches, known as known_tool_caches,
 };
-pub use trash::{SystemTrash, TrashError, TrashMethod, Trasher, home_trash_items};
+pub use trash::{SystemTrash, TrashError, Trasher, home_trash_items};

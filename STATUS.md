@@ -2,9 +2,9 @@
 
 ## Resume here
 
-v1 (#1) and the full-screen picker (map #15, tickets #16-#23) are done.
-Next ticket: #26 (the picker trashes through NSFileManager, so no Finder
-Trash sound; rewrites ADR 0003). Start with `next-ticket`.
+v1 (#1), the full-screen picker (map #15), and the silent picker trash (#26)
+are done. No ticket is open: start with `generate-ideas` or `new-ticket` to
+pick the next piece of work.
 
 ## Where things stand
 
@@ -84,9 +84,9 @@ Trash sound; rewrites ADR 0003). Start with `next-ticket`.
 - Driving the CLI under `script` with piped input: keep stdin open
   (`(printf 'y\n'; sleep 30) | script ...`) or `script` closes the pty and
   kills a slow step such as the rescan.
-- Finder trashing runs `osascript` in its own process group, so a
-  terminal Ctrl-C can't kill it mid-move. Ctrl-C through the picker's Finder
-  path wasn't hand-checked; `clean --trash` (NSFileManager) was.
+- Every macOS trash goes through `NSFileManager` (ADR 0003), into the real
+  user's `~/.Trash` even with a temp HOME. A hand check's history (temp
+  `XDG_STATE_HOME`) still lets `restore` bring the items back.
 - A pty from Python `pty.openpty()` reports width 0 until `TIOCSWINSZ`;
   the progress line falls back to 80 columns. `clean` on the real home
   stops at the Full Disk Access question before the picker, so drive the

@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
     Candidate, Config, Excludes, History, IfMissing, Os, PERMISSION_NOTICE, Picker,
-    RunningProcesses, ScanReport, StopOnCtrlC, SystemTrash, TerminalProgress, TrashMethod, Which,
+    RunningProcesses, ScanReport, StopOnCtrlC, SystemTrash, TerminalProgress, Which,
     app_cache_root, app_caches_in, default_config_path, default_history_path, find_app_caches,
     find_tool_caches, find_unopened_downloads, hidden_note, hide_small_app_caches,
     home_trash_items, known_tool_caches, notice_marker, notice_once, offer_access,
@@ -226,7 +226,7 @@ fn run_clean(setup: &Setup, roots: &RootArgs, mode: Mode) -> Result<ExitCode, St
             print_note(hidden.as_deref());
             pick_and_trash(setup, Picker::new(plan))?
         }
-        Mode::Trash => trash_and_report(setup, plan.to_trash, TrashMethod::FileManager),
+        Mode::Trash => trash_and_report(setup, plan.to_trash),
         Mode::DryRun => {
             print!("{}", render_dry_run(&plan, days));
             print_note(hidden.as_deref());
@@ -247,12 +247,10 @@ fn pick_and_trash(setup: &Setup, picker: Picker) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     // The full-screen picker restores the terminal before it returns, so
-    // trashing prints its report and Finder asks as usual.
+    // trashing prints its report as usual.
     let chosen = disk_cleanup::tui::run(picker).map_err(|e| e.to_string())?;
     if let Some(candidates) = chosen {
-        // Someone is here to answer macOS's Automation prompt, so ask
-        // Finder, and "Put Back" works (ADR 0003).
-        Ok(trash_and_report(setup, candidates, TrashMethod::Finder))
+        Ok(trash_and_report(setup, candidates))
     } else {
         println!("Nothing was trashed.");
         Ok(ExitCode::SUCCESS)
@@ -262,9 +260,9 @@ fn pick_and_trash(setup: &Setup, picker: Picker) -> Result<ExitCode, String> {
 /// Moves `candidates` to the Trash, records them in the history, and prints
 /// the outcome. The one trashing path for both the picker and `--trash`.
 /// Ctrl-C stops it after the candidate in progress, with a non-zero exit.
-fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>, method: TrashMethod) -> ExitCode {
+fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>) -> ExitCode {
     let data_home = std::env::var_os("XDG_DATA_HOME");
-    let trasher = SystemTrash::new(&setup.home, data_home.as_deref(), method);
+    let trasher = SystemTrash::new(&setup.home, data_home.as_deref());
     let history = history(setup);
     // A fresh look at the processes: an owner may have started since the scan.
     let owners = RunningProcesses::snapshot();
@@ -277,11 +275,6 @@ fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>, method: TrashMeth
     let outcome = trash_candidates(candidates, &trasher, &history, &owners, stop);
     drop(ctrl_c);
     print!("{}", render_outcome(&outcome));
-    if let Some(why) = trasher.finder_refused() {
-        eprintln!(
-            "Finder wouldn't trash them ({why}), so Finder's \"Put Back\" won't work for these. `disk-cleanup restore` still puts them back."
-        );
-    }
     if !outcome.trashed.is_empty() {
         println!("Changed your mind? `disk-cleanup restore` puts them back.");
     }

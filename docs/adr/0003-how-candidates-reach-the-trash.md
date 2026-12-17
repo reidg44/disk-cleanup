@@ -1,22 +1,22 @@
 # How candidates reach the Trash
 
-On macOS a picker run asks Finder to trash (`osascript`), so Finder's
-"Put Back" works. Someone is at the terminal to answer the one-time
-Automation prompt; if Finder refuses, the rest of the run falls back to
-`NSFileManager` and says "Put Back" won't work. `clean --trash` always uses
-`NSFileManager`: it needs no Automation permission, so unattended runs work,
-but Finder offers no "Put Back".
+On macOS every run, the picker and `clean --trash` alike, trashes with
+`NSFileManager`. It plays no sound and needs no Automation permission, so
+unattended runs work too. Finder's "Put Back" doesn't work for these items;
+`disk-cleanup restore` is the way back.
 
-Either way, the history records where each candidate landed in the Trash
-(Finder's reply, or `NSFileManager`'s resulting URL), and `disk-cleanup
-restore` renames it back from there. We call `NSFileManager` through
-`objc2-foundation` rather than the `trash` crate, which drops the resulting
-URL.
+The history records where each candidate landed in the Trash
+(`NSFileManager`'s resulting URL), and `disk-cleanup restore` renames it back
+from there. We call `NSFileManager` through `objc2-foundation` rather than
+the `trash` crate, which drops the resulting URL.
 
 (Until December 2026 every macOS run used `NSFileManager` and the history had
 no Trash location. A user found they had no way to put a run back. `restore`
 finds those older entries by name and exact reclaimable size, and leaves
-alone any candidate more than one Trash item could be.)
+alone any candidate more than one Trash item could be. For a while after
+that, picker runs asked Finder instead; see Considered Options. `restore`
+still matches Finder-style Trash names such as ` 9.24.45 PM`, for items
+trashed by hand or in those runs.)
 
 On Linux we don't use the `trash` crate. When a rename crosses disks, it
 copies the folder and then deletes the original, and it falls back to the home
@@ -28,10 +28,15 @@ that disk has a Trash of its own.
 
 ## Considered Options
 
+- **Finder on every picker run** (`osascript`, tried and dropped in
+  December 2026): kept "Put Back", but Finder played the Trash sound once per
+  candidate, several times a second on a big selection, and asked for
+  Automation access. Rejected: `restore` already puts candidates back.
+- **Batching Finder calls**: one sound per run and "Put Back" kept, but a
+  single call makes per-candidate landed paths and failures, which the
+  history and report need, hard to get. Rejected with the option above.
 - **Finder on every macOS run**: keeps "Put Back", but prompts for
   Automation access and fails in runs with no one to answer it.
-- **`NSFileManager` on every macOS run** (the first version): no prompt, but
-  no "Put Back" and no record of where items went.
 - **Pre-check, then the crate on Linux**: an `st_dev` check before the call
   can't rule out the crate's copy fallback (bind mounts, a disk Trash that
   turns out not writable).

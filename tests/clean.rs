@@ -493,6 +493,36 @@ fn there_is_no_permanent_delete_flag() {
 /// `.trashinfo` file after a failed move, marked `// trashinfo cleanup`.
 #[test]
 fn no_source_file_deletes_permanently() {
+    for_each_source_line(|path, n, line| {
+        let banned = ["remove_file", "remove_dir", "unlink"]
+            .iter()
+            .any(|b| line.contains(b));
+        assert!(
+            !banned || line.ends_with("// trashinfo cleanup"),
+            "{}:{n}: only moving to the Trash is allowed (ADR 0002)",
+            path.display(),
+        );
+    });
+}
+
+/// ADR 0003: every macOS run trashes with `NSFileManager`. Asking Finder
+/// plays the Trash sound once per candidate and needs Automation access.
+#[test]
+fn no_source_file_asks_finder_to_trash() {
+    for_each_source_line(|path, n, line| {
+        let banned = ["osascript", "tell application \\\"Finder\\\""]
+            .iter()
+            .any(|b| line.contains(b));
+        assert!(
+            !banned,
+            "{}:{n}: trash with NSFileManager, not Finder (ADR 0003)",
+            path.display(),
+        );
+    });
+}
+
+/// Calls `check` with each line of every file under `src/`, numbered from 1.
+fn for_each_source_line(mut check: impl FnMut(&Path, usize, &str)) {
     let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
     while let Some(dir) = dirs.pop() {
         for entry in fs::read_dir(&dir).unwrap().flatten() {
@@ -503,15 +533,7 @@ fn no_source_file_deletes_permanently() {
             }
             let text = fs::read_to_string(&path).unwrap();
             for (n, line) in text.lines().enumerate() {
-                let banned = ["remove_file", "remove_dir", "unlink"]
-                    .iter()
-                    .any(|b| line.contains(b));
-                assert!(
-                    !banned || line.ends_with("// trashinfo cleanup"),
-                    "{}:{}: only moving to the Trash is allowed (ADR 0002)",
-                    path.display(),
-                    n + 1
-                );
+                check(&path, n + 1, line);
             }
         }
     }

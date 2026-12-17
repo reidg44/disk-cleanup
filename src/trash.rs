@@ -1,7 +1,6 @@
 //! Moving candidates to the operating system's Trash: the only way the tool
 //! removes anything (ADR 0002). Nothing here deletes a candidate.
 
-use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -41,48 +40,22 @@ pub trait Trasher {
     fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError>;
 }
 
-/// How macOS is asked to trash (ADR 0003). Linux ignores it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrashMethod {
-    /// Ask Finder, so Finder's "Put Back" works. macOS asks once for
-    /// Automation access, so only runs with someone there use it (the picker).
-    Finder,
-    /// `NSFileManager`: needs no permission, so unattended runs work, but
-    /// Finder offers no "Put Back" (`disk-cleanup restore` still does).
-    FileManager,
-}
-
-/// The operating system's Trash: the Finder Trash on macOS, the XDG home
-/// Trash on Linux.
+/// The operating system's Trash: the Finder Trash on macOS, reached through
+/// `NSFileManager` (ADR 0003), or the XDG home Trash on Linux.
 #[derive(Debug)]
 pub struct SystemTrash {
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     home_trash: PathBuf,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    method: TrashMethod,
-    /// Why Finder refused, the first time it did. The rest of the run then
-    /// uses `NSFileManager`, so a denied permission doesn't fail every item.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    finder_refused: RefCell<Option<String>>,
 }
 
 impl SystemTrash {
     /// The Trash for a user whose home folder is `home`. On Linux that is
     /// `$XDG_DATA_HOME/Trash` (default `~/.local/share/Trash`).
     #[must_use]
-    pub fn new(home: &Path, xdg_data_home: Option<&OsStr>, method: TrashMethod) -> Self {
+    pub fn new(home: &Path, xdg_data_home: Option<&OsStr>) -> Self {
         Self {
             home_trash: home_trash(home, xdg_data_home),
-            method,
-            finder_refused: RefCell::new(None),
         }
-    }
-
-    /// Why Finder refused to trash, if it did: everything from then on was
-    /// trashed without "Put Back".
-    #[must_use]
-    pub fn finder_refused(&self) -> Option<String> {
-        self.finder_refused.borrow().clone()
     }
 }
 
@@ -105,16 +78,6 @@ fn home_trash(home: &Path, xdg_data_home: Option<&OsStr>) -> PathBuf {
 impl Trasher for SystemTrash {
     #[cfg(target_os = "macos")]
     fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
-        if self.method == TrashMethod::Finder && self.finder_refused.borrow().is_none() {
-            match macos::trash_with_finder(path) {
-                Ok(location) => return Ok(location),
-                // Still there: Finder never moved it, so try NSFileManager.
-                Err(why) if path.symlink_metadata().is_ok() => {
-                    *self.finder_refused.borrow_mut() = Some(why);
-                }
-                Err(why) => return Err(TrashError::Failed(why)),
-            }
-        }
         macos::trash_with_file_manager(path)
     }
 
@@ -126,9 +89,7 @@ impl Trasher for SystemTrash {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::os::unix::process::CommandExt as _;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
 
     use objc2_foundation::{NSFileManager, NSURL};
 
@@ -147,38 +108,6 @@ mod macos {
             .trashItemAtURL_resultingItemURL_error(&url, Some(&mut landed))
             .map_err(|e| TrashError::Failed(e.localizedDescription().to_string()))?;
         Ok(landed.and_then(|url| url.to_file_path()))
-    }
-
-    /// Asks Finder to trash `path`, so "Put Back" works, returning where it
-    /// landed. Errs with Finder's message (such as a denied Automation
-    /// permission).
-    pub(super) fn trash_with_finder(path: &Path) -> Result<Option<PathBuf>, String> {
-        let text = path
-            .to_str()
-            .ok_or("the path isn't valid UTF-8, which Finder needs")?;
-        let script = format!(
-            "tell application \"Finder\" to return POSIX path of \
-             ((delete (POSIX file \"{}\" as alias)) as alias)",
-            applescript_escape(text)
-        );
-        // Its own process group, so Ctrl-C in the terminal doesn't kill it
-        // mid-move: Finder could finish the move with no history line.
-        let output = Command::new("/usr/bin/osascript")
-            .args(["-e", &script])
-            .process_group(0)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-        }
-        let landed = String::from_utf8_lossy(&output.stdout);
-        let landed = landed.trim_end_matches('\n').trim_end_matches('/');
-        Ok((!landed.is_empty()).then(|| PathBuf::from(landed)))
-    }
-
-    /// Escapes quotes and backslashes for an `AppleScript` string.
-    pub(super) fn applescript_escape(text: &str) -> String {
-        text.replace('\\', "\\\\").replace('"', "\\\"")
     }
 }
 
@@ -345,12 +274,6 @@ mod tests {
         assert!(!file.exists());
         assert_eq!(fs::read(trash.join("files/movie.mov")).unwrap(), b"frames");
         assert!(trash.join("info/movie.mov.trashinfo").is_file());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn applescript_escape_handles_quotes_and_backslashes() {
-        assert_eq!(macos::applescript_escape(r#"/a "b"\c"#), r#"/a \"b\"\\c"#);
     }
 
     #[test]
