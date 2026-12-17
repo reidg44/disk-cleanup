@@ -21,8 +21,9 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# macOS only: Linux uses our own rename-only XDG Trash move (src/trash.rs).
-trash = { version = "5.4.2", default-features = false }
+# macOS only: NSFileManager tells us where a trashed item landed, for
+# `restore`. Linux uses our own rename-only XDG Trash move (src/trash.rs).
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

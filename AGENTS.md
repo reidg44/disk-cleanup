@@ -35,7 +35,8 @@ artifacts, clutter). It deletes user files, so safety comes first.
   their owner is running (`ps`, plus `lsappinfo` on macOS for app names and
   bundle ids; `OwnerCheck`, faked in tests); `src/trash.rs` is
   the only code that moves anything
-  (ADR 0003); `src/history.rs` writes `history.jsonl`;
+  (ADR 0003); `src/history.rs` writes and reads `history.jsonl`;
+  `src/restore.rs` moves trashed candidates back (`restore`), by rename only;
   `src/permission.rs` is the macOS permission notice, the denied-folder
   list, and the Full Disk Access offer (line-based, unit-tested);
   `src/reclaimable.rs` measures reclaimable size; `src/report.rs` renders
@@ -44,8 +45,8 @@ artifacts, clutter). It deletes user files, so safety comes first.
 
 ## Gotchas
 
-- The tool only ever moves files to the Trash. Never hard-delete, under any
-  flag (ADR 0002).
+- The tool only ever moves files to the Trash, and back out of it with
+  `restore`. Never hard-delete, under any flag (ADR 0002).
 - Nothing is trashed without explicit consent: confirming a selection in the
   picker, or `--trash` on a non-interactive run. Everything else is a dry run
   (ADR 0001).

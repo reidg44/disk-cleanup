@@ -8,11 +8,12 @@ use std::time::{Duration, SystemTime};
 use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
     Candidate, Config, Excludes, History, IfMissing, Os, PERMISSION_NOTICE, Picker,
-    RunningProcesses, ScanReport, SystemTrash, app_cache_root, app_caches_in, default_config_path,
-    default_history_path, find_app_caches, find_tool_caches, find_unopened_downloads, hidden_note,
-    hide_small_app_caches, known_tool_caches, notice_marker, notice_once, offer_access,
-    open_full_disk_access, plan, reads_protected, render_denied, render_dry_run, render_human,
-    render_json, render_outcome, run_picker, scan_all, trash_candidates, unreadable_note,
+    RunningProcesses, ScanReport, SystemTrash, TrashMethod, Which, app_cache_root, app_caches_in,
+    default_config_path, default_history_path, find_app_caches, find_tool_caches,
+    find_unopened_downloads, hidden_note, hide_small_app_caches, home_trash_items,
+    known_tool_caches, notice_marker, notice_once, offer_access, open_full_disk_access, plan,
+    reads_protected, render_denied, render_dry_run, render_human, render_json, render_outcome,
+    render_restore, restore, run_picker, scan_all, trash_candidates, unreadable_note,
 };
 
 /// Find and reclaim disk space from caches, build artifacts, and other clutter.
@@ -50,6 +51,20 @@ enum Command {
         /// Don't open the picker; only list what --trash would move.
         #[arg(long)]
         no_picker: bool,
+    },
+    /// Put candidates a `clean` moved to the Trash back where they were.
+    /// With no paths, puts back everything the last `clean` trashed. Never
+    /// replaces anything that is at a path now.
+    Restore {
+        /// Original paths to put back, as `clean` listed them.
+        #[arg(value_name = "PATH", conflicts_with = "all")]
+        paths: Vec<PathBuf>,
+        /// Put back everything the history lists that is still in the Trash.
+        #[arg(long)]
+        all: bool,
+        /// Only list what would be put back.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -132,7 +147,48 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             };
             run_clean(&setup, &roots, mode)
         }
+        Command::Restore {
+            paths,
+            all,
+            dry_run,
+        } => run_restore(&setup, paths, all, dry_run),
     }
+}
+
+/// `restore`: puts back what the history says `clean` trashed.
+fn run_restore(
+    setup: &Setup,
+    paths: Vec<PathBuf>,
+    all: bool,
+    dry_run: bool,
+) -> Result<ExitCode, String> {
+    let which = if all {
+        Which::All
+    } else if paths.is_empty() {
+        Which::LastRun
+    } else {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        Which::Paths(paths.into_iter().map(|p| cwd.join(p)).collect())
+    };
+    let history = history(setup);
+    let entries = history
+        .entries()
+        .map_err(|e| format!("can't read {}: {e}", history.file().display()))?;
+    let data_home = std::env::var_os("XDG_DATA_HOME");
+    let trash_items = home_trash_items(&setup.home, data_home.as_deref());
+    let outcome = restore(&entries, &which, &trash_items, dry_run);
+    print!("{}", render_restore(&outcome, dry_run));
+    Ok(if outcome.had_errors() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+/// The history file under the home folder (or `$XDG_STATE_HOME`).
+fn history(setup: &Setup) -> History {
+    let state_home = std::env::var_os("XDG_STATE_HOME");
+    History::new(default_history_path(&setup.home, state_home.as_deref()))
 }
 
 /// How a `clean` run decides what to trash.
@@ -168,7 +224,7 @@ fn run_clean(setup: &Setup, roots: &RootArgs, mode: Mode) -> Result<ExitCode, St
             print_note(hidden.as_deref());
             pick_and_trash(setup, Picker::new(plan))?
         }
-        Mode::Trash => trash_and_report(setup, plan.to_trash),
+        Mode::Trash => trash_and_report(setup, plan.to_trash, TrashMethod::FileManager),
         Mode::DryRun => {
             print!("{}", render_dry_run(&plan, days));
             print_note(hidden.as_deref());
@@ -195,7 +251,9 @@ fn pick_and_trash(setup: &Setup, picker: Picker) -> Result<ExitCode, String> {
     )
     .map_err(|e| e.to_string())?;
     if let Some(candidates) = chosen {
-        Ok(trash_and_report(setup, candidates))
+        // Someone is here to answer macOS's Automation prompt, so ask
+        // Finder, and "Put Back" works (ADR 0003).
+        Ok(trash_and_report(setup, candidates, TrashMethod::Finder))
     } else {
         println!("Nothing was trashed.");
         Ok(ExitCode::SUCCESS)
@@ -204,15 +262,22 @@ fn pick_and_trash(setup: &Setup, picker: Picker) -> Result<ExitCode, String> {
 
 /// Moves `candidates` to the Trash, records them in the history, and prints
 /// the outcome. The one trashing path for both the picker and `--trash`.
-fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>) -> ExitCode {
+fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>, method: TrashMethod) -> ExitCode {
     let data_home = std::env::var_os("XDG_DATA_HOME");
-    let trasher = SystemTrash::new(&setup.home, data_home.as_deref());
-    let state_home = std::env::var_os("XDG_STATE_HOME");
-    let history = History::new(default_history_path(&setup.home, state_home.as_deref()));
+    let trasher = SystemTrash::new(&setup.home, data_home.as_deref(), method);
+    let history = history(setup);
     // A fresh look at the processes: an owner may have started since the scan.
     let owners = RunningProcesses::snapshot();
     let outcome = trash_candidates(candidates, &trasher, &history, &owners);
     print!("{}", render_outcome(&outcome));
+    if let Some(why) = trasher.finder_refused() {
+        eprintln!(
+            "Finder wouldn't trash them ({why}), so Finder's \"Put Back\" won't work for these. `disk-cleanup restore` still puts them back."
+        );
+    }
+    if !outcome.trashed.is_empty() {
+        println!("Changed your mind? `disk-cleanup restore` puts them back.");
+    }
     if outcome.had_errors() {
         ExitCode::FAILURE
     } else {

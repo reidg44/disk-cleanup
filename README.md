@@ -15,6 +15,10 @@ disk-cleanup scan --json           # {"candidates": [...], "skipped": [denied fo
 disk-cleanup clean                 # pick what to trash (in a terminal)
 disk-cleanup clean --no-picker     # dry run: what --trash would move
 disk-cleanup clean --trash         # skip the picker, trash what would be pre-ticked
+disk-cleanup restore               # put back everything the last clean trashed
+disk-cleanup restore --all         # put back everything still in the Trash
+disk-cleanup restore PATH...       # put back these original paths
+disk-cleanup restore --dry-run     # list what would be put back
 ```
 
 In a terminal, `clean` opens the picker: a numbered checklist grouped by
@@ -27,9 +31,19 @@ a terminal (piped or scripted), `clean` is a dry run unless you pass `--trash`.
 
 A dormant project is one with no file changed in 30 days. Trashing, from the
 picker or `--trash`, moves each candidate to the Trash and records it in
-`~/.local/state/disk-cleanup/history.jsonl` (`$XDG_STATE_HOME` if set). It
-never deletes anything: empty the Trash to free the space. On Linux, a
-candidate on another disk than your home folder is skipped.
+`~/.local/state/disk-cleanup/history.jsonl` (`$XDG_STATE_HOME` if set),
+with where it landed in the Trash. It never deletes anything: empty the Trash
+to free the space. On Linux, a candidate on another disk than your home
+folder is skipped.
+
+On macOS the picker trashes through Finder, so Finder's "Put Back" works
+(macOS asks once to let your terminal control Finder; if you say no, it
+trashes without "Put Back"). `--trash` never asks, so it trashes without
+"Put Back". Either way, `disk-cleanup restore` moves candidates back from the
+Trash. It never replaces something that is at the original path now; it
+leaves that candidate in the Trash and says so. Candidates trashed before the
+history recorded where they landed are found by name and exact size, which
+needs your terminal to have Full Disk Access on macOS.
 
 Tool caches are found at known locations, wherever your scan roots are:
 Cargo's registry and git caches (`$CARGO_HOME`), Homebrew

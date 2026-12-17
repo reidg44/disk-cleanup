@@ -111,5 +111,11 @@ empties the Trash.
 _Avoid_: delete, remove, clean
 
 **History**:
-The running record of every candidate the tool has trashed, and when.
+The running record of every candidate the tool has trashed, when, and where
+it landed in the Trash.
 _Avoid_: log, audit trail, journal
+
+**Restore**:
+Moving a trashed candidate from the Trash back to its original path, found
+through the history. Never replaces anything at that path.
+_Avoid_: undo, put back (Finder's own command), recover

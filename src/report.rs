@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::plan::{TrashOutcome, TrashPlan};
+use crate::restore::RestoreOutcome;
 use crate::scan::{Candidate, ClutterKind, ScanReport};
 
 /// One row per candidate (clutter kind, reclaimable size, path), largest first,
@@ -129,6 +130,59 @@ pub fn render_outcome(outcome: &TrashOutcome) -> String {
             candidates(outcome.trashed.len())
         );
     }
+    out
+}
+
+/// What `restore` did (or, with `dry_run`, would do), one line per
+/// candidate, then a total.
+#[must_use]
+pub fn render_restore(outcome: &RestoreOutcome, dry_run: bool) -> String {
+    let mut out = String::new();
+    let verb = if dry_run { "Would restore" } else { "Restored" };
+    for r in &outcome.restored {
+        let _ = writeln!(
+            out,
+            "{verb} {:>9}  {}",
+            human_size(r.reclaimable_size),
+            r.path.display()
+        );
+    }
+    for r in &outcome.already_there {
+        let _ = writeln!(
+            out,
+            "Left in the Trash (something is at {} now): {}",
+            r.path.display(),
+            r.from.display()
+        );
+    }
+    for path in &outcome.ambiguous {
+        let _ = writeln!(
+            out,
+            "Left in the Trash (more than one item could be it; drag it back yourself): {}",
+            path.display()
+        );
+    }
+    for path in &outcome.not_in_trash {
+        let _ = writeln!(out, "Not in the Trash any more: {}", path.display());
+    }
+    for path in &outcome.not_in_history {
+        let _ = writeln!(out, "Never trashed by disk-cleanup: {}", path.display());
+    }
+    for (path, why) in &outcome.failed {
+        let _ = writeln!(out, "Couldn't restore {}: {why}", path.display());
+    }
+    if let Some(why) = &outcome.trash_unreadable {
+        let _ = writeln!(
+            out,
+            "Couldn't look in the Trash ({why}). On macOS, give your terminal Full Disk Access and run restore again."
+        );
+    }
+    let size = human_size(outcome.restored.iter().map(|r| r.reclaimable_size).sum());
+    let _ = match (outcome.restored.len(), dry_run) {
+        (0, _) => writeln!(out, "Nothing to restore."),
+        (n, true) => writeln!(out, "Would restore {}, {size}.", candidates(n)),
+        (n, false) => writeln!(out, "Restored {}, {size}.", candidates(n)),
+    };
     out
 }
 

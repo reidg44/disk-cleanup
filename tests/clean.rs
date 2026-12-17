@@ -38,7 +38,7 @@ impl FakeTrash {
 }
 
 impl Trasher for FakeTrash {
-    fn trash(&self, path: &Path) -> Result<(), TrashError> {
+    fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
         self.asked.borrow_mut().push(path.to_path_buf());
         if self.other_disk.iter().any(|p| p == path) {
             return Err(TrashError::OtherDisk);
@@ -47,8 +47,9 @@ impl Trasher for FakeTrash {
             return Err(TrashError::Failed("permission denied".into()));
         }
         let n = fs::read_dir(&self.dir).unwrap().count();
-        fs::rename(path, self.dir.join(n.to_string()))
-            .map_err(|e| TrashError::Failed(e.to_string()))
+        let landed = self.dir.join(n.to_string());
+        fs::rename(path, &landed).map_err(|e| TrashError::Failed(e.to_string()))?;
+        Ok(Some(landed))
     }
 }
 
@@ -120,6 +121,105 @@ fn trashing_moves_candidates_and_records_history() {
     assert_eq!(line["clutter_kind"], "build_artifact");
     assert!(line["reclaimable_size"].as_u64().unwrap() >= 5_000);
     assert!(line["time"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(
+        line["trashed_to"],
+        trash.dir.join("0").display().to_string()
+    );
+}
+
+/// The folder trashed items sit in under `home`, as `restore` looks for it.
+fn trash_items(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join(".Trash")
+    } else {
+        home.join(".local/share/Trash/files")
+    }
+}
+
+/// Writes `lines` as the history under `home`.
+fn write_history(home: &Path, lines: &[String]) {
+    let file = home.join(".local/state/disk-cleanup/history.jsonl");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, lines.join("\n") + "\n").unwrap();
+}
+
+fn history_line(path: &Path, time: &str, trashed_to: &Path) -> String {
+    serde_json::json!({
+        "path": path, "clutter_kind": "build_artifact", "reclaimable_size": 4096,
+        "time": time, "trashed_to": trashed_to,
+    })
+    .to_string()
+}
+
+#[test]
+fn restore_puts_back_the_last_run_and_never_overwrites() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let trash = trash_items(&home);
+    write_file(&trash.join("target/a"), 10);
+    write_file(&trash.join("target 18-15-08-123/b"), 10);
+    write_file(&trash.join("node_modules/c"), 10);
+    write_file(&home.join("busy/node_modules/mine"), 10);
+    write_history(
+        &home,
+        &[
+            history_line(&home.join("old/target"), "t1", &trash.join("target")),
+            history_line(
+                &home.join("p/target"),
+                "t2",
+                &trash.join("target 18-15-08-123"),
+            ),
+            history_line(
+                &home.join("busy/node_modules"),
+                "t2",
+                &trash.join("node_modules"),
+            ),
+        ],
+    );
+
+    let dry = run(&home, &["restore", "--dry-run"], &[]);
+    assert!(dry.status.success());
+    let text = String::from_utf8_lossy(&dry.stdout);
+    assert!(text.contains("Would restore 1 candidate"), "{text}");
+    assert!(!home.join("p/target").exists(), "a dry run moves nothing");
+
+    let out = run(&home, &["restore"], &[]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(home.join("p/target/b").is_file(), "{text}");
+    assert!(!home.join("old/target").exists(), "not from the last run");
+    assert!(text.contains("something is at"), "{text}");
+    assert!(home.join("busy/node_modules/mine").is_file());
+    assert!(trash.join("node_modules/c").is_file(), "left in the Trash");
+
+    let all = run(&home, &["restore", "--all"], &[]);
+    assert!(all.status.success());
+    assert!(home.join("old/target/a").is_file());
+}
+
+#[test]
+fn restore_of_a_named_path() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let trash = trash_items(&home);
+    write_file(&trash.join("target/a"), 10);
+    write_file(&trash.join("target.2/b"), 10);
+    write_history(
+        &home,
+        &[
+            history_line(&home.join("a/target"), "t1", &trash.join("target")),
+            history_line(&home.join("b/target"), "t1", &trash.join("target.2")),
+        ],
+    );
+    let out = run(
+        &home,
+        &["restore", &home.join("a/target").display().to_string()],
+        &[],
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(home.join("a/target/a").is_file());
+    assert!(!home.join("b/target").exists());
 }
 
 #[test]

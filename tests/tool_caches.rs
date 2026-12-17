@@ -32,9 +32,9 @@ struct RecordingTrash {
 }
 
 impl Trasher for RecordingTrash {
-    fn trash(&self, path: &Path) -> Result<(), TrashError> {
+    fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
         self.asked.borrow_mut().push(path.to_path_buf());
-        Ok(())
+        Ok(None)
     }
 }
 

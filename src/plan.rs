@@ -103,6 +103,8 @@ pub fn trash_candidates(
     owner_check: &dyn OwnerCheck,
 ) -> TrashOutcome {
     let mut outcome = TrashOutcome::default();
+    // One time for the whole run, so `restore` can tell runs apart.
+    let run_time = SystemTime::now();
     for candidate in candidates {
         if candidate.in_use
             || (!candidate.owners.is_empty() && owner_check.any_running(&candidate.owners))
@@ -111,8 +113,8 @@ pub fn trash_candidates(
             continue;
         }
         match trasher.trash(&candidate.path) {
-            Ok(()) => {
-                if let Err(e) = history.record(&candidate, SystemTime::now()) {
+            Ok(landed) => {
+                if let Err(e) = history.record(&candidate, run_time, landed.as_deref()) {
                     outcome
                         .history_failed
                         .push((candidate.clone(), e.to_string()));

@@ -16,6 +16,7 @@ mod picker;
 mod plan;
 mod reclaimable;
 mod report;
+mod restore;
 mod scan;
 mod tool_cache;
 mod trash;
@@ -27,7 +28,7 @@ pub use app_cache::{
 };
 pub use config::{Config, ConfigError, IfMissing, default_path as default_config_path};
 pub use exclude::Excludes;
-pub use history::{History, default_path as default_history_path};
+pub use history::{History, HistoryEntry, default_path as default_history_path};
 pub use large_file::{
     DEFAULT_LARGE_FILE_MIN, DEFAULT_STALE_DOWNLOAD_DAYS, DEFAULT_STALE_DOWNLOAD_MIN,
     find_unopened_downloads,
@@ -40,10 +41,12 @@ pub use permission::{
 pub use picker::{Picker, Refusal, Row, run_picker};
 pub use plan::{TrashOutcome, TrashPlan, plan, trash_candidates};
 pub use report::{
-    hidden_note, render_dry_run, render_human, render_json, render_outcome, unreadable_note,
+    hidden_note, render_dry_run, render_human, render_json, render_outcome, render_restore,
+    unreadable_note,
 };
+pub use restore::{RestoreOutcome, Restored, Which, restore};
 pub use scan::{Candidate, ClutterKind, HiddenAppCaches, ScanReport, scan, scan_all};
 pub use tool_cache::{
     CacheLocation, Os, TOOL_CACHE_VARS, find as find_tool_caches, known as known_tool_caches,
 };
-pub use trash::{SystemTrash, TrashError, Trasher};
+pub use trash::{SystemTrash, TrashError, TrashMethod, Trasher, home_trash_items};

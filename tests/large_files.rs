@@ -341,9 +341,9 @@ fn an_excluded_file_is_not_a_candidate() {
 struct RecordingTrash(RefCell<Vec<PathBuf>>);
 
 impl Trasher for RecordingTrash {
-    fn trash(&self, path: &Path) -> Result<(), TrashError> {
+    fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
         self.0.borrow_mut().push(path.to_path_buf());
-        Ok(())
+        Ok(None)
     }
 }
 
