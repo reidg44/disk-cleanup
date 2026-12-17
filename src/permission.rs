@@ -143,7 +143,7 @@ pub fn offer_access(
             write!(output, "{list}")?;
             writeln!(
                 output,
-                "A terminal gets Full Disk Access only after you quit and reopen it: do that, then run `disk-cleanup scan` again."
+                "A terminal gets Full Disk Access only after you quit and reopen it: do that, then run disk-cleanup again."
             )?;
         }
     }

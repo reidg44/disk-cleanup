@@ -56,7 +56,8 @@ scan reaches them in a terminal, `scan` prints one line saying macOS may ask
 to let your terminal open them. Folders macOS still refuses (Full Disk Access)
 are listed after the results, five at a time with "and N more". In a terminal,
 `scan` then offers to open System Settings at Privacy & Security > Full Disk
-Access and to rescan. A terminal gets Full Disk Access only after you quit and
+Access and to rescan. `clean` lists them too, and in the picker's terminal
+makes the same offers before the picker opens, so a rescan feeds the picker. A terminal gets Full Disk Access only after you quit and
 reopen it. Piped, or with `--json`, it never asks; the folders go in the output
 (`skipped` in JSON).
 

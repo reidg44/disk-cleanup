@@ -107,9 +107,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 print_unreadable_note(&report);
             } else {
                 print_human(&report);
-                if Os::current() == Os::MacOs {
-                    ask_for_access(&setup, &roots, &report)?;
-                }
+                let offer = if interactive() {
+                    Offer::AndPrintRescan
+                } else {
+                    Offer::ListOnly
+                };
+                ask_for_access(&setup, &roots, &report, offer)?;
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -122,10 +125,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             // there is no picker, so only --trash trashes.
             let mode = if trash {
                 Mode::Trash
-            } else if !no_picker
-                && std::io::stdin().is_terminal()
-                && std::io::stdout().is_terminal()
-            {
+            } else if !no_picker && interactive() {
                 Mode::Picker
             } else {
                 Mode::DryRun
@@ -148,7 +148,17 @@ enum Mode {
 
 /// `clean` in the given mode.
 fn run_clean(setup: &Setup, roots: &RootArgs, mode: Mode) -> Result<ExitCode, String> {
-    let report = scan(setup, roots)?;
+    let mut report = scan(setup, roots)?;
+    // Before the picker, so a rescan after granting Full Disk Access feeds
+    // it. Only the picker asks; a dry run and --trash just list.
+    let offer = if matches!(mode, Mode::Picker) {
+        Offer::AndRescanQuietly
+    } else {
+        Offer::ListOnly
+    };
+    if let Some(again) = ask_for_access(setup, roots, &report, offer)? {
+        report = again;
+    }
     let unreadable = report.unreadable;
     let hidden = hidden_note(&report);
     let days = setup.config.dormant_days;
@@ -327,20 +337,51 @@ fn print_human(report: &ScanReport) {
     print_unreadable_note(report);
 }
 
-/// macOS only: lists the folders macOS refused. In a terminal, also offers
-/// to open Full Disk Access in System Settings and to rescan.
-fn ask_for_access(setup: &Setup, roots: &RootArgs, report: &ScanReport) -> Result<(), String> {
+/// Whether stdin and stdout are both a terminal, so the user can answer.
+fn interactive() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+/// What [`ask_for_access`] does after listing the denied folders.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Offer {
+    /// Nothing more: no terminal, a dry run, or `--trash`.
+    ListOnly,
+    /// Offer Full Disk Access and a rescan, and print the rescan's results
+    /// (`scan`).
+    AndPrintRescan,
+    /// Offer Full Disk Access and a rescan, and hand the rescan back
+    /// without printing it (`clean`, whose picker shows it).
+    AndRescanQuietly,
+}
+
+/// macOS only: lists the denied folders in `report`, then makes `offer`.
+/// Returns the rescanned report, if a rescan ran.
+fn ask_for_access(
+    setup: &Setup,
+    roots: &RootArgs,
+    report: &ScanReport,
+    offer: Offer,
+) -> Result<Option<ScanReport>, String> {
+    if Os::current() != Os::MacOs {
+        return Ok(None);
+    }
     let Some(list) = render_denied(&report.denied) else {
-        return Ok(());
+        return Ok(None);
     };
     print!("{list}");
-    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
-        return Ok(());
+    if offer == Offer::ListOnly {
+        return Ok(None);
     }
+    let mut rescanned = None;
     let mut rescan = || match scan(setup, roots) {
         Ok(again) => {
-            print_human(&again);
-            again.denied
+            if offer == Offer::AndPrintRescan {
+                print_human(&again);
+            }
+            let denied = again.denied.clone();
+            rescanned = Some(again);
+            denied
         }
         Err(why) => {
             eprintln!("disk-cleanup: {why}");
@@ -353,7 +394,8 @@ fn ask_for_access(setup: &Setup, roots: &RootArgs, report: &ScanReport) -> Resul
         &mut open_full_disk_access,
         &mut rescan,
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    Ok(rescanned)
 }
 
 /// The unreadable note goes on stderr, so `--json` output stays valid JSON.

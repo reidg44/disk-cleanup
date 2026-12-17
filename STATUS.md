@@ -2,9 +2,7 @@
 
 ## Resume here
 
-v1 (#1) is done. Next tickets, in the order `next-ticket` picks them: #11
-(`clean` lists denied folders and offers Full Disk Access), #14 (npm
-`cache=` in `.npmrc`). Untriaged:
+v1 (#1) is done. Next ticket: #14 (npm `cache=` in `.npmrc`). Untriaged:
 #12 (Linux app-cache owner names), #13 (atime on macOS).
 
 ## Where things stand
@@ -56,6 +54,9 @@ v1 (#1) is done. Next tickets, in the order `next-ticket` picks them: #11
 - New `ClutterKind`: `plan::plan` won't compile until its pre-tick rule is
   written; add its `label`, `group_title`, `ticked_by_all`, and `is_cache` in
   `src/scan.rs`.
+- `clean` shares `scan()` and `ask_for_access` (`src/main.rs`): it lists
+  denied folders in every mode, and only picker mode offers Full Disk Access
+  and a rescan, whose report then feeds the picker.
 - The picker is line-based, not raw mode: Esc works only as Esc then Enter.
 - A terminal gets Full Disk Access only after it is quit and reopened, so the
   in-process rescan rarely helps after granting FDA.

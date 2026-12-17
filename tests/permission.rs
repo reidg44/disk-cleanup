@@ -177,9 +177,43 @@ fn linux_prints_no_notice() {
         &[],
     );
     assert!(!stderr(&out).contains("macOS may ask"));
+    let out = run(
+        &home,
+        &["clean", "--root", home.join("code").to_str().unwrap()],
+        &[],
+    );
+    assert!(!stdout(&out).contains("macOS didn't let"));
     assert!(
         !home
             .join(".local/state/disk-cleanup/permission-notice-shown")
             .exists()
     );
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn clean_lists_denied_folders_without_prompting() {
+    let (_dir, home) = temp_home();
+    let denied = denied_folders(&home, 2);
+    let denied: Vec<&Path> = denied.iter().map(PathBuf::as_path).collect();
+    let root = home.join("code");
+    for args in [
+        vec!["clean", "--root", root.to_str().unwrap()],
+        vec!["clean", "--no-picker", "--root", root.to_str().unwrap()],
+    ] {
+        let out = run_denying(&home, &denied, &args);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let text = stdout(&out);
+        assert!(
+            text.contains("macOS didn't let disk-cleanup read 2 folders:"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("  {}\n", denied[1].display())),
+            "{text}"
+        );
+        assert!(text.contains("Dry run: would trash"), "{text}");
+        assert!(!text.contains("Open that pane"), "{text}");
+        assert!(!text.contains("rescan"), "{text}");
+    }
 }
