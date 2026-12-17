@@ -43,6 +43,9 @@ row can't be ticked), driven by
   (ADR 0003); `src/interrupt.rs` turns Ctrl-C while trashing into a stop
   flag (`StopOnCtrlC`) that `trash_candidates` checks before each candidate;
   `src/history.rs` writes and reads `history.jsonl`;
+  `src/scan_record.rs` writes and reads `scans.jsonl` (one scan record per
+  `scan` or `clean`, `remember_scan` in `src/main.rs`; `scan` prints the
+  change since the last scan of the same scan roots);
   `src/restore.rs` moves trashed candidates back (`restore`), by rename only;
   `src/permission.rs` is the macOS permission notice, the denied-folder
   list, and the Full Disk Access offer (line-based, unit-tested);

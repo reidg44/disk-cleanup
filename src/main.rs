@@ -9,13 +9,14 @@ use std::time::{Duration, SystemTime};
 use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
     Candidate, Config, Excludes, History, HistoryEntry, IfMissing, Os, PERMISSION_NOTICE, Picker,
-    RunningProcesses, ScanReport, StopOnCtrlC, SystemTrash, TerminalProgress, Untrashable, Which,
-    add_exclude, app_cache_root, app_caches_in, default_config_path, default_history_path,
-    find_app_caches, find_tool_caches, find_unopened_downloads, find_untrashable,
-    free_after_trash_line, free_space_line, hidden_note, hide_small_app_caches, home_trash_items,
-    known_tool_caches, list_local_snapshots, notice_marker, notice_once, offer_access,
-    open_full_disk_access, plan, reads_protected, render_denied, render_dry_run, render_human,
-    render_json, render_outcome, render_restore, render_untrashable, restorable, restore, scan_all,
+    RunningProcesses, ScanRecord, ScanRecords, ScanReport, SinceLastScan, StopOnCtrlC, SystemTrash,
+    TerminalProgress, Untrashable, Which, add_exclude, app_cache_root, app_caches_in,
+    default_config_path, default_history_path, default_scans_path, find_app_caches,
+    find_tool_caches, find_unopened_downloads, find_untrashable, free_after_trash_line,
+    free_space_line, hidden_note, hide_small_app_caches, home_trash_items, known_tool_caches,
+    list_local_snapshots, notice_marker, notice_once, offer_access, open_full_disk_access, plan,
+    reads_protected, render_denied, render_dry_run, render_human, render_json, render_outcome,
+    render_restore, render_untrashable, restorable, restore, scan_all, since_last_scan_line,
     trash_candidates, unreadable_note, with_progress,
 };
 
@@ -119,21 +120,28 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
 
     match cli.command {
         Command::Scan { roots, json } => {
-            let report = scan(&setup, &roots, !json)?;
+            let scan_roots = scan_roots(&setup, &roots)?;
+            let report = scan(&setup, &scan_roots, !json);
+            let since = remember_scan(&setup, &scan_roots, &report);
             if json {
                 println!(
                     "{}",
-                    render_json(&report, free_space(&setup.home), &untrashable(&setup.home))
+                    render_json(
+                        &report,
+                        free_space(&setup.home),
+                        &untrashable(&setup.home),
+                        since.as_ref()
+                    )
                 );
                 print_unreadable_note(&report);
             } else {
-                print_human(&report, &setup.home);
+                print_human(&report, &setup.home, since.as_ref());
                 let offer = if interactive() {
                     Offer::AndPrintRescan
                 } else {
                     Offer::ListOnly
                 };
-                ask_for_access(&setup, &roots, &report, offer)?;
+                ask_for_access(&setup, &scan_roots, &report, offer)?;
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -247,7 +255,10 @@ enum Mode {
 
 /// `clean` in the given mode.
 fn run_clean(setup: &Setup, roots: &RootArgs, mode: Mode) -> Result<ExitCode, String> {
-    let mut report = scan(setup, roots, true)?;
+    let scan_roots = scan_roots(setup, roots)?;
+    let mut report = scan(setup, &scan_roots, true);
+    // Recorded before anything is trashed; `clean` shows no comparison.
+    remember_scan(setup, &scan_roots, &report);
     // Before the picker, so a rescan after granting Full Disk Access feeds
     // it. Only the picker asks; a dry run and --trash just list.
     let offer = if matches!(mode, Mode::Picker) {
@@ -255,7 +266,7 @@ fn run_clean(setup: &Setup, roots: &RootArgs, mode: Mode) -> Result<ExitCode, St
     } else {
         Offer::ListOnly
     };
-    if let Some(again) = ask_for_access(setup, roots, &report, offer)? {
+    if let Some(again) = ask_for_access(setup, &scan_roots, &report, offer)? {
         report = again;
     }
     let unreadable = report.unreadable;
@@ -335,21 +346,38 @@ fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>) -> ExitCode {
     }
 }
 
-/// Scans the chosen roots for build artifacts and large files, `~/Downloads`
-/// for unopened downloads, the known locations (plus the config's) for tool
-/// caches, and the system's cache location (plus the config's) for app
-/// caches. `--root` wins over the config's roots, which win over the home
-/// folder; it doesn't change where caches or downloads are.
-///
-/// With `show_progress`, and stderr a terminal, a progress line on stderr
-/// shows what the scan is reading; it is cleared before this returns.
-fn scan(setup: &Setup, roots: &RootArgs, show_progress: bool) -> Result<ScanReport, String> {
+/// Records `report`, a scan of `scan_roots`, in the scan records, and
+/// returns how it differs from the last scan of the same roots (`None` when
+/// there was none). A file that can't be read or written never fails the
+/// scan: a failed write prints one warning on stderr.
+fn remember_scan(
+    setup: &Setup,
+    scan_roots: &[PathBuf],
+    report: &ScanReport,
+) -> Option<SinceLastScan> {
+    let state_home = std::env::var_os("XDG_STATE_HOME");
+    let records = ScanRecords::new(default_scans_path(&setup.home, state_home.as_deref()));
+    let now = SystemTime::now();
+    let record = ScanRecord::new(report, scan_roots, now);
+    let earlier = records.latest_for(scan_roots).ok().flatten();
+    if let Err(e) = records.record(&record, now) {
+        eprintln!(
+            "disk-cleanup: couldn't record this scan in {}: {e}",
+            records.file().display()
+        );
+    }
+    earlier.map(|earlier| SinceLastScan::between(&earlier, &record))
+}
+
+/// The scan roots: `--root` wins over the config's roots, which win over the
+/// home folder. Each is canonicalized and checked by [`check_scan_root`].
+fn scan_roots(setup: &Setup, roots: &RootArgs) -> Result<Vec<PathBuf>, String> {
     let (scan_roots, from_config) = match (&roots.scan_roots, &setup.config.scan_roots) {
         (flags, _) if !flags.is_empty() => (flags.clone(), false),
         (_, Some(configured)) => (configured.clone(), true),
         _ => (vec![setup.home.clone()], false),
     };
-    let scan_roots = scan_roots
+    scan_roots
         .iter()
         .map(|r| {
             check_scan_root(r, &setup.excludes).map_err(|why| {
@@ -363,10 +391,21 @@ fn scan(setup: &Setup, roots: &RootArgs, show_progress: bool) -> Result<ScanRepo
                 }
             })
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+
+/// Scans the chosen roots for build artifacts and large files, `~/Downloads`
+/// for unopened downloads, the known locations (plus the config's) for tool
+/// caches, and the system's cache location (plus the config's) for app
+/// caches. The scan roots (see [`scan_roots`]) don't change where caches or
+/// downloads are.
+///
+/// With `show_progress`, and stderr a terminal, a progress line on stderr
+/// shows what the scan is reading; it is cleared before this returns.
+fn scan(setup: &Setup, scan_roots: &[PathBuf], show_progress: bool) -> ScanReport {
     // Before the first read of Desktop, Documents, or Downloads, say why
     // macOS may ask for permission (once per machine).
-    if Os::current() == Os::MacOs && reads_protected(&setup.home, &scan_roots, &setup.excludes) {
+    if Os::current() == Os::MacOs && reads_protected(&setup.home, scan_roots, &setup.excludes) {
         let state_home = std::env::var_os("XDG_STATE_HOME");
         let marker = notice_marker(&setup.home, state_home.as_deref());
         // Only a terminal counts as shown: a piped or scripted run's stderr
@@ -379,12 +418,12 @@ fn scan(setup: &Setup, roots: &RootArgs, show_progress: bool) -> Result<ScanRepo
             eprintln!("{notice}");
         }
     }
-    let find = || find_all(setup, &scan_roots);
-    Ok(if show_progress && std::io::stderr().is_terminal() {
+    let find = || find_all(setup, scan_roots);
+    if show_progress && std::io::stderr().is_terminal() {
         with_progress(Box::new(TerminalProgress::new(&setup.home)), find)
     } else {
         find()
-    })
+    }
 }
 
 /// Every candidate under `scan_roots`, in `~/Downloads`, and in the tool
@@ -486,10 +525,14 @@ fn untrashable(home: &Path) -> Vec<Untrashable> {
     find_untrashable(home, list_local_snapshots().as_deref())
 }
 
-/// `scan`'s candidates, its untrashable space, and the home disk's free
-/// space on stdout, then the unreadable note on stderr.
-fn print_human(report: &ScanReport, home: &Path) {
+/// `scan`'s candidates, what changed since the last scan (when given), its
+/// untrashable space, and the home disk's free space on stdout, then the
+/// unreadable note on stderr.
+fn print_human(report: &ScanReport, home: &Path, since: Option<&SinceLastScan>) {
     print!("{}", render_human(report));
+    if let Some(since) = since {
+        println!("{}", since_last_scan_line(since, SystemTime::now()));
+    }
     if let Some(section) = render_untrashable(&untrashable(home)) {
         print!("{section}");
     }
@@ -519,7 +562,7 @@ enum Offer {
 /// Returns the rescanned report, if a rescan ran.
 fn ask_for_access(
     setup: &Setup,
-    roots: &RootArgs,
+    scan_roots: &[PathBuf],
     report: &ScanReport,
     offer: Offer,
 ) -> Result<Option<ScanReport>, String> {
@@ -534,19 +577,14 @@ fn ask_for_access(
         return Ok(None);
     }
     let mut rescanned = None;
-    let mut rescan = || match scan(setup, roots, true) {
-        Ok(again) => {
-            if offer == Offer::AndPrintRescan {
-                print_human(&again, &setup.home);
-            }
-            let denied = again.denied.clone();
-            rescanned = Some(again);
-            denied
+    let mut rescan = || {
+        let again = scan(setup, scan_roots, true);
+        if offer == Offer::AndPrintRescan {
+            print_human(&again, &setup.home, None);
         }
-        Err(why) => {
-            eprintln!("disk-cleanup: {why}");
-            report.denied.clone()
-        }
+        let denied = again.denied.clone();
+        rescanned = Some(again);
+        denied
     };
     offer_access(
         &mut std::io::stdin().lock(),

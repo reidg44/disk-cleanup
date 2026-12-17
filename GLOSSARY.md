@@ -85,9 +85,16 @@ _Avoid_: system data, hidden space, other clutter
 
 **Scan**:
 A read-only pass that finds clutter and measures its size. Changes none of the
-user's files (it may only record, in its own state folder, that the macOS
-permission notice was shown).
+user's files (it only writes to its own state folder: its scan record, and
+that the macOS permission notice was shown).
 _Avoid_: search, analyze, audit
+
+**Scan record**:
+One line per scan in `scans.jsonl`: when it ran, its scan roots, and the
+reclaimable size per clutter kind. `scan` compares against the newest earlier
+record of the same scan roots to say what grew. Records older than a year are
+dropped.
+_Avoid_: scan log, snapshot (APFS local snapshots are something else)
 
 **Denied folder**:
 A folder the scan skipped because the operating system refused to let it read

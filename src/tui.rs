@@ -673,12 +673,7 @@ fn draw_dialog(frame: &mut Frame, picker: &Picker, area: Rect) {
         .bold(),
         Line::from(""),
     ];
-    for kind in [
-        ClutterKind::BuildArtifact,
-        ClutterKind::ToolCache,
-        ClutterKind::AppCache,
-        ClutterKind::LargeFile,
-    ] {
+    for kind in ClutterKind::ALL {
         let ticked: Vec<&Row> = picker
             .rows()
             .iter()
@@ -794,12 +789,7 @@ fn help_lines(purpose: Purpose) -> Vec<Line<'static>> {
     let restoring = purpose == Purpose::Restore;
     let words = |s: &'static str| Span::raw(s);
     let mut kinds = vec![words(" ")];
-    for kind in [
-        ClutterKind::BuildArtifact,
-        ClutterKind::ToolCache,
-        ClutterKind::AppCache,
-        ClutterKind::LargeFile,
-    ] {
+    for kind in ClutterKind::ALL {
         kinds.push(words(" "));
         kinds.push(Span::raw(group_name(kind)).fg(kind_color(kind)).bold());
         kinds.push(words(" "));

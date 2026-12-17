@@ -480,7 +480,9 @@ fn clean_without_trash_is_a_dry_run() {
     );
     assert!(home.join("old/target/a").exists());
     assert!(
-        !home.join(".local/state").exists(),
+        !home
+            .join(".local/state/disk-cleanup/history.jsonl")
+            .exists(),
         "no history on a dry run"
     );
 }

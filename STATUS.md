@@ -7,9 +7,9 @@ the Go, pnpm, yarn, and Xcode DerivedData tool caches (#27), six more
 build artifact folders (#28), the free-space lines (#29), the restore
 picker (#30), `x` to exclude a row from the picker (#31), the scan
 timing study (#32), untrashable space (#33: Docker's disk image, APFS
-local snapshots), and the scan on several threads (#36) are done. No
-ticket is ready for an agent: run `/backlog-grooming` or `/generate-ideas`
-to pick the next one.
+local snapshots), the scan on several threads (#36), and scan records
+with "Since last scan" (#34) are done. Next: #35 (treemap on `t`), then
+#37 (which candidates grew most, now unblocked) and #38 (blocked by #35).
 
 ## Where things stand
 
@@ -62,6 +62,16 @@ to pick the next one.
 - v1 plan: parent issue #1.
 
 ## Notes for the next slices
+
+- Scan records (#34): `src/scan_record.rs` keeps `scans.jsonl` beside
+  `history.jsonl`; `remember_scan` in `src/main.rs` records every `scan`
+  and `clean` (before the FDA offer and before any trashing) and returns
+  the change since the newest record of the same sorted scan roots. Each
+  write rewrites the file (via `scans.jsonl.new` + rename), dropping lines
+  over 365 days old and lines that don't parse. The FDA rescan isn't
+  recorded. The date in "Since last scan (Dec 10)" is UTC (no local-time
+  dependency). #37 (per-candidate growth) needs per-candidate sizes in the
+  record: add a field, old lines read it as missing (`#[serde(default)]`).
 
 - The scan runs on several threads (#36): `src/pool.rs` drains one shared
   folder queue on `min(CPUs, 8)` threads, each with its own state, merged

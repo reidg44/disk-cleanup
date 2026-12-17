@@ -21,6 +21,7 @@ mod reclaimable;
 mod report;
 mod restore;
 mod scan;
+mod scan_record;
 mod tool_cache;
 mod trash;
 pub mod tui;
@@ -54,12 +55,15 @@ pub use plan::{TrashOutcome, TrashPlan, plan, trash_candidates};
 pub use progress::{Phase, Progress, TerminalProgress, render_progress, with_progress};
 pub use report::{
     free_after_trash_line, free_space_line, hidden_note, render_dry_run, render_human, render_json,
-    render_outcome, render_restore, render_untrashable, unreadable_note,
+    render_outcome, render_restore, render_untrashable, since_last_scan_line, unreadable_note,
 };
 pub use restore::{
     Restorability, Restorable, RestoreOutcome, Restored, Which, restorable, restore,
 };
 pub use scan::{Candidate, ClutterKind, HiddenAppCaches, ScanReport, scan, scan_all};
+pub use scan_record::{
+    PerKind, ScanRecord, ScanRecords, SinceLastScan, default_path as default_scans_path,
+};
 pub use tool_cache::{
     CacheLocation, Os, TOOL_CACHE_VARS, find as find_tool_caches, known as known_tool_caches,
 };

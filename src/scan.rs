@@ -32,6 +32,15 @@ pub enum ClutterKind {
 }
 
 impl ClutterKind {
+    /// Every clutter kind, in the order the picker and human output list
+    /// them.
+    pub const ALL: [Self; 4] = [
+        Self::BuildArtifact,
+        Self::ToolCache,
+        Self::AppCache,
+        Self::LargeFile,
+    ];
+
     /// The glossary name, for human output.
     #[must_use]
     pub fn label(self) -> &'static str {

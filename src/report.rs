@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use crate::plan::{TrashOutcome, TrashPlan};
 use crate::restore::RestoreOutcome;
 use crate::scan::{Candidate, ClutterKind, ScanReport};
+use crate::scan_record::SinceLastScan;
 use crate::untrashable::Untrashable;
 
 /// One row per candidate (clutter kind, reclaimable size, path), largest first,
@@ -235,13 +236,15 @@ pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
 }
 
 /// The scan as JSON: `{"candidates": [...], "skipped": [...], "free_space":
-/// N, "untrashable": [...]}`. Each candidate has `clutter_kind`, `path`,
+/// N, "untrashable": [...], "since_last_scan": {...}}`. Each candidate has `clutter_kind`, `path`,
 /// `reclaimable_size`, `in_use`, and `owners` when it has any; `skipped`
 /// lists the folders the OS refused to let the scan read; `free_space` is the
 /// home disk's free space in bytes, or `null` when it couldn't be read;
 /// `untrashable` lists the untrashable space, each with a `kind`
 /// (`docker_disk_image` with `path` and `disk_size`, or
-/// `local_snapshots` with `count`).
+/// `local_snapshots` with `count`); `since_last_scan` is the last scan of
+/// the same scan roots (`time`) and the change in bytes per clutter kind
+/// (`change`), or `null` when there was none.
 ///
 /// # Panics
 /// Never in practice: candidates hold only strings and integers.
@@ -250,6 +253,7 @@ pub fn render_json(
     report: &ScanReport,
     free_space: Option<u64>,
     untrashable: &[Untrashable],
+    since_last_scan: Option<&SinceLastScan>,
 ) -> String {
     let skipped: Vec<String> = report
         .denied
@@ -261,6 +265,7 @@ pub fn render_json(
         "skipped": skipped,
         "free_space": free_space,
         "untrashable": untrashable,
+        "since_last_scan": since_last_scan,
     });
     serde_json::to_string_pretty(&json).expect("candidates serialize")
 }
@@ -289,6 +294,58 @@ pub fn render_untrashable(untrashable: &[Untrashable]) -> Option<String> {
         };
     }
     Some(out)
+}
+
+/// One line saying how each clutter kind's reclaimable size changed since
+/// the last scan of the same scan roots: "Since last scan (Dec 10): build
+/// artifacts +8.1 GB, tool caches −200 MB, app caches +40 MB, large files
+/// 0 B". The date is the earlier scan's (UTC), with its year when that isn't
+/// `now`'s year.
+#[must_use]
+pub fn since_last_scan_line(since: &SinceLastScan, now: std::time::SystemTime) -> String {
+    let changes: Vec<String> = ClutterKind::ALL
+        .into_iter()
+        .map(|kind| {
+            let change = since.change.get(kind);
+            let sign = match change.signum() {
+                1 => "+",
+                -1 => "\u{2212}",
+                _ => "",
+            };
+            format!(
+                "{}s {sign}{}",
+                kind.label(),
+                human_size(change.unsigned_abs())
+            )
+        })
+        .collect();
+    format!(
+        "Since last scan ({}): {}",
+        short_date(&since.time, now),
+        changes.join(", ")
+    )
+}
+
+/// "Dec 10" from an RFC 3339 time, plus ", 2025" when its year isn't
+/// `now`'s. A time that doesn't look like one is shown as it is.
+fn short_date(time: &str, now: std::time::SystemTime) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let part =
+        |range: std::ops::Range<usize>| time.get(range).and_then(|p| p.parse::<usize>().ok());
+    let (Some(year), Some(month), Some(day)) = (part(0..4), part(5..7), part(8..10)) else {
+        return time.to_owned();
+    };
+    let Some(name) = month.checked_sub(1).and_then(|m| MONTHS.get(m)) else {
+        return time.to_owned();
+    };
+    let this_year = humantime::format_rfc3339_seconds(now).to_string();
+    if this_year.get(0..4) == Some(&year.to_string()) {
+        format!("{name} {day}")
+    } else {
+        format!("{name} {day}, {year}")
+    }
 }
 
 /// One line with the home disk's free space: "Free space on your home disk:
@@ -397,14 +454,58 @@ mod tests {
     fn json_has_free_space_in_bytes_beside_the_old_fields() {
         let report = ScanReport::default();
         let json: serde_json::Value =
-            serde_json::from_str(&render_json(&report, Some(12_345), &[])).unwrap();
+            serde_json::from_str(&render_json(&report, Some(12_345), &[], None)).unwrap();
         assert_eq!(json["free_space"], 12_345);
         assert_eq!(json["candidates"], serde_json::json!([]));
         assert_eq!(json["skipped"], serde_json::json!([]));
         assert_eq!(json["untrashable"], serde_json::json!([]));
         let json: serde_json::Value =
-            serde_json::from_str(&render_json(&report, None, &[])).unwrap();
+            serde_json::from_str(&render_json(&report, None, &[], None)).unwrap();
         assert_eq!(json["free_space"], serde_json::Value::Null);
+        assert_eq!(json["since_last_scan"], serde_json::Value::Null);
+    }
+
+    fn since(time: &str) -> SinceLastScan {
+        SinceLastScan {
+            time: time.to_owned(),
+            change: crate::scan_record::PerKind {
+                build_artifact: 8_100_000_000,
+                tool_cache: -200_000_000,
+                app_cache: 40_000_000,
+                large_file: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn since_last_scan_line_signs_each_kind() {
+        // 2025-12-06.
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_765_000_000);
+        assert_eq!(
+            since_last_scan_line(&since("2025-12-01T10:00:00Z"), now),
+            "Since last scan (Dec 1): build artifacts +8.1 GB, tool caches \u{2212}200.0 MB, app caches +40.0 MB, large files 0 B"
+        );
+        assert!(
+            since_last_scan_line(&since("2024-11-30T10:00:00Z"), now)
+                .starts_with("Since last scan (Nov 30, 2024): ")
+        );
+    }
+
+    #[test]
+    fn json_carries_since_last_scan() {
+        let since = since("2025-12-01T10:00:00Z");
+        let json: serde_json::Value = serde_json::from_str(&render_json(
+            &ScanReport::default(),
+            None,
+            &[],
+            Some(&since),
+        ))
+        .unwrap();
+        assert_eq!(json["since_last_scan"]["time"], "2025-12-01T10:00:00Z");
+        assert_eq!(
+            json["since_last_scan"]["change"]["tool_cache"],
+            -200_000_000
+        );
     }
 
     #[test]
@@ -416,8 +517,13 @@ mod tests {
             },
             Untrashable::LocalSnapshots { count: 2 },
         ];
-        let json: serde_json::Value =
-            serde_json::from_str(&render_json(&ScanReport::default(), None, &untrashable)).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&render_json(
+            &ScanReport::default(),
+            None,
+            &untrashable,
+            None,
+        ))
+        .unwrap();
         assert_eq!(json["candidates"], serde_json::json!([]));
         assert_eq!(json["untrashable"][0]["kind"], "docker_disk_image");
         assert_eq!(json["untrashable"][1]["count"], 2);

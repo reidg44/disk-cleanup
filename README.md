@@ -11,7 +11,7 @@ files; `clean` lets you pick which to move to the Trash.
 ```bash
 disk-cleanup scan                  # build artifacts under your home folder, and tool caches
 disk-cleanup scan --root ~/code    # scan another folder for this run
-disk-cleanup scan --json           # {"candidates": [...], "skipped": [denied folders], "free_space": bytes, "untrashable": [...]}
+disk-cleanup scan --json           # {"candidates": [...], "skipped": [denied folders], "free_space": bytes, "untrashable": [...], "since_last_scan": {...} or null}
 disk-cleanup clean                 # pick what to trash (in a terminal)
 disk-cleanup clean --no-picker     # dry run: what --trash would move
 disk-cleanup clean --trash         # skip the picker, trash what would be pre-ticked
@@ -27,6 +27,15 @@ folder's disk:
 ```text
 Total: 12 candidates, 46.0 GB reclaimable
 Free space on your home disk: 12.0 GB.
+```
+
+Every `scan` and `clean` records its reclaimable size per clutter kind in
+`~/.local/state/disk-cleanup/scans.jsonl` (`$XDG_STATE_HOME` if set; lines
+older than a year are dropped). From the second scan of the same scan roots
+on, `scan` says what changed since the last one:
+
+```text
+Since last scan (Dec 10): build artifacts +8.1 GB, tool caches −200.0 MB, app caches +40.0 MB, large files 0 B
 ```
 
 After trashing, the report says how much is free now and about how much will
