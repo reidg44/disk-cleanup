@@ -264,7 +264,10 @@ pub(crate) fn find_caches(
 ) -> ScanReport {
     progress::phase(&Phase::Measuring(clutter_kind));
     let mut report = ScanReport::default();
+    // Decide which caches are kept before measuring any, then measure them
+    // all side by side.
     let mut kept: Vec<&Path> = already_found.iter().map(PathBuf::as_path).collect();
+    let mut to_measure: Vec<&CacheLocation> = Vec::new();
     for cache in caches {
         let path = cache.path.as_path();
         let is_folder = fs::symlink_metadata(path).is_ok_and(|m| m.is_dir());
@@ -282,18 +285,22 @@ pub(crate) fn find_caches(
             report.skip(path, &e);
             continue;
         }
-        let measured = reclaimable::measure(path);
+        to_measure.push(cache);
+    }
+    let paths: Vec<PathBuf> = to_measure.iter().map(|c| c.path.clone()).collect();
+    for (cache, measured) in to_measure.into_iter().zip(reclaimable::measure_all(&paths)) {
         let reclaimable_size = measured.reclaimable_size;
         report.add_skipped(measured);
         report.candidates.push(Candidate {
             clutter_kind,
-            path: path.to_path_buf(),
+            path: cache.path.clone(),
             reclaimable_size,
             owners: cache.owners.clone(),
             in_use: owner_check.any_running(&cache.owners),
             never_pre_ticked: cache.never_pre_ticked,
         });
     }
+    report.denied.sort();
     sort_largest_first(&mut report.candidates);
     report
 }

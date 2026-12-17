@@ -2,9 +2,8 @@
 //! reads to the sink set with `with_progress`, and the CLI prints no progress
 //! when stderr isn't a terminal. Every test works inside a temp dir.
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use disk_cleanup::{
@@ -24,14 +23,14 @@ enum Seen {
 }
 
 /// Records every report, shared so the test can read it after.
-struct Recorder(Rc<RefCell<Vec<Seen>>>);
+struct Recorder(Arc<Mutex<Vec<Seen>>>);
 
 impl Progress for Recorder {
     fn phase(&mut self, phase: &Phase) {
-        self.0.borrow_mut().push(Seen::Phase(phase.clone()));
+        self.0.lock().unwrap().push(Seen::Phase(phase.clone()));
     }
     fn folder(&mut self, dir: &Path) {
-        self.0.borrow_mut().push(Seen::Folder(dir.to_path_buf()));
+        self.0.lock().unwrap().push(Seen::Folder(dir.to_path_buf()));
     }
 }
 
@@ -59,8 +58,8 @@ fn a_scan_reports_every_phase_in_order_and_every_folder_it_reads() {
     write_file(&home.join("ac/w"), 10);
     let excludes = Excludes::builtin(&home);
 
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    with_progress(Box::new(Recorder(Rc::clone(&seen))), || {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    with_progress(Box::new(Recorder(Arc::clone(&seen))), || {
         let _ = scan_all(std::slice::from_ref(&root), &excludes, Some(1_000_000));
         let _ = find_unopened_downloads(&downloads, &excludes, 1_000_000, SystemTime::now());
         let tool = [CacheLocation::new(home.join("tc"), &["made-up-tool"])];
@@ -68,7 +67,7 @@ fn a_scan_reports_every_phase_in_order_and_every_folder_it_reads() {
         let app = [CacheLocation::new(home.join("ac"), &["made-up-app"])];
         let _ = find_app_caches(&app, &[], &[], &NoOwnerRunning);
     });
-    let seen = seen.borrow();
+    let seen = seen.lock().unwrap();
 
     let phases: Vec<&Phase> = seen
         .iter()

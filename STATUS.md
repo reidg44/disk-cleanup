@@ -6,9 +6,10 @@ v1 (#1), the full-screen picker (map #15), the silent picker trash (#26),
 the Go, pnpm, yarn, and Xcode DerivedData tool caches (#27), six more
 build artifact folders (#28), the free-space lines (#29), the restore
 picker (#30), `x` to exclude a row from the picker (#31), the scan
-timing study (#32), and untrashable space (#33: Docker's disk image, APFS
-local snapshots) are done. Next: #36 (scan on several threads); run
-`/next-ticket`.
+timing study (#32), untrashable space (#33: Docker's disk image, APFS
+local snapshots), and the scan on several threads (#36) are done. No
+ticket is ready for an agent: run `/backlog-grooming` or `/generate-ideas`
+to pick the next one.
 
 ## Where things stand
 
@@ -61,6 +62,19 @@ local snapshots) are done. Next: #36 (scan on several threads); run
 - v1 plan: parent issue #1.
 
 ## Notes for the next slices
+
+- The scan runs on several threads (#36): `src/pool.rs` drains one shared
+  folder queue on `min(CPUs, 8)` threads, each with its own state, merged
+  by the caller (`ScanReport::absorb` sorts candidates and denied folders,
+  so the merge doesn't depend on order). The walk only collects build
+  artifacts; `walk` then measures them all at once with
+  `reclaimable::measure_all`, as `find_caches` does with the caches it
+  keeps. A pool started inside a worker runs on that worker alone. A home
+  scan went from about 40 s to 11.5 s (3.5x), with the same JSON output.
+  Tool caches are still measured before app caches (two phases); each
+  kind's caches are measured side by side.
+- `no_source_file_deletes_permanently` bans the word `unlink` anywhere in
+  `src/`, comments and test names included.
 
 - Untrashable space (#33): `src/untrashable.rs`, read only by `scan`
   (`untrashable` in `src/main.rs`, macOS only) and rendered by
@@ -142,8 +156,7 @@ local snapshots) are done. Next: #36 (scan on several threads); run
   the progress line falls back to 80 columns. `clean` on the real home
   stops at the Full Disk Access question before the picker, so drive the
   picker in a pty with a temp HOME.
-- Where a home scan's time goes, and the 3x parallel prototype: #32's
-  comment. Time scans back to back, old and new build interleaved: another
+- Where a home scan's time went before #36: #32's comment. Time scans back to back, old and new build interleaved: another
   session's simulator tests can double a run (check `uptime` first).
 
 ## Suggested skills

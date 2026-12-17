@@ -2,11 +2,16 @@
 //! reads to the [`Progress`] sink set with [`with_progress`], if any. With no
 //! sink set, reporting does nothing, so library callers and tests see no
 //! change. The CLI's sink is [`TerminalProgress`], one line on stderr.
+//!
+//! The sink belongs to the thread that set it, and to the scan's worker
+//! threads while that thread runs them (see `pool`): they share it behind a
+//! `Mutex`.
 
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::scan::ClutterKind;
@@ -36,24 +41,49 @@ impl Phase {
     }
 }
 
-/// Where the scan reports its progress.
-pub trait Progress {
+/// Where the scan reports its progress. The scan's worker threads report to
+/// it too, one at a time, so it must be `Send`.
+pub trait Progress: Send {
     /// A new phase starts.
     fn phase(&mut self, phase: &Phase);
     /// The scan is about to read the folder `dir`.
     fn folder(&mut self, dir: &Path);
 }
 
+/// A sink the scan's worker threads share.
+pub(crate) type Shared = Arc<Mutex<Box<dyn Progress>>>;
+
 thread_local! {
-    static SINK: RefCell<Option<Box<dyn Progress>>> = const { RefCell::new(None) };
+    static SINK: RefCell<Option<Shared>> = const { RefCell::new(None) };
+}
+
+/// This thread's sink, for a worker pool to hand its threads.
+pub(crate) fn shared() -> Option<Shared> {
+    SINK.with(|s| s.borrow().clone())
+}
+
+/// Makes `sink` this thread's sink (a pool worker's), or clears it.
+pub(crate) fn install(sink: Option<Shared>) {
+    SINK.with(|s| *s.borrow_mut() = sink);
+}
+
+/// Runs `f` on this thread's sink, if any.
+fn report(f: impl FnOnce(&mut dyn Progress)) {
+    SINK.with(|s| {
+        if let Some(sink) = s.borrow().as_ref() {
+            let mut sink = sink.lock().unwrap_or_else(PoisonError::into_inner);
+            f(sink.as_mut());
+        }
+    });
 }
 
 /// Runs `f` with `sink` receiving the scan's progress on this thread, then
 /// drops `sink` (a [`TerminalProgress`] clears its line then). The sink set
-/// before, if any, comes back afterwards, even if `f` panics.
+/// before, if any, comes back afterwards, even if `f` panics. The scan's
+/// worker threads report to `sink` too.
 pub fn with_progress<R>(sink: Box<dyn Progress>, f: impl FnOnce() -> R) -> R {
     /// Puts the previous sink back, and drops this one, when `f` ends.
-    struct Restore(Option<Box<dyn Progress>>);
+    struct Restore(Option<Shared>);
     impl Drop for Restore {
         fn drop(&mut self) {
             let previous = self.0.take();
@@ -61,26 +91,18 @@ pub fn with_progress<R>(sink: Box<dyn Progress>, f: impl FnOnce() -> R) -> R {
             drop(ours);
         }
     }
-    let _restore = Restore(SINK.with(|s| s.replace(Some(sink))));
+    let _restore = Restore(SINK.with(|s| s.replace(Some(Arc::new(Mutex::new(sink))))));
     f()
 }
 
 /// Reports that `phase` starts.
 pub(crate) fn phase(phase: &Phase) {
-    SINK.with(|s| {
-        if let Some(sink) = s.borrow_mut().as_mut() {
-            sink.phase(phase);
-        }
-    });
+    report(|sink| sink.phase(phase));
 }
 
 /// Reports that the scan is about to read `dir`.
 pub(crate) fn folder(dir: &Path) {
-    SINK.with(|s| {
-        if let Some(sink) = s.borrow_mut().as_mut() {
-            sink.folder(dir);
-        }
-    });
+    report(|sink| sink.folder(dir));
 }
 
 /// Spinner frames, one per redraw.
@@ -221,8 +243,6 @@ impl Drop for TerminalProgress {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use super::*;
 
     #[test]
@@ -291,27 +311,44 @@ mod tests {
     }
 
     /// Counts what it is told, shared so the test can read it after.
-    struct Count(Rc<RefCell<(usize, usize)>>);
+    struct Count(Arc<Mutex<(usize, usize)>>);
 
     impl Progress for Count {
         fn phase(&mut self, _: &Phase) {
-            self.0.borrow_mut().0 += 1;
+            self.0.lock().unwrap().0 += 1;
         }
         fn folder(&mut self, _: &Path) {
-            self.0.borrow_mut().1 += 1;
+            self.0.lock().unwrap().1 += 1;
         }
     }
 
     #[test]
     fn reports_reach_the_sink_only_inside_with_progress() {
-        let seen = Rc::new(RefCell::new((0, 0)));
+        let seen = Arc::new(Mutex::new((0, 0)));
         folder(Path::new("/before"));
-        with_progress(Box::new(Count(Rc::clone(&seen))), || {
+        with_progress(Box::new(Count(Arc::clone(&seen))), || {
             phase(&Phase::Measuring(ClutterKind::ToolCache));
             folder(Path::new("/a"));
             folder(Path::new("/b"));
         });
         folder(Path::new("/after"));
-        assert_eq!(*seen.borrow(), (1, 2));
+        assert_eq!(*seen.lock().unwrap(), (1, 2));
+    }
+
+    #[test]
+    fn worker_threads_report_to_the_callers_sink() {
+        let seen = Arc::new(Mutex::new((0, 0)));
+        with_progress(Box::new(Count(Arc::clone(&seen))), || {
+            crate::pool::run(
+                4,
+                (0..100).collect(),
+                || (),
+                |n: u32, (), _| {
+                    folder(Path::new(&n.to_string()));
+                },
+            );
+        });
+        assert_eq!(*seen.lock().unwrap(), (0, 100));
+        assert_eq!(Arc::strong_count(&seen), 1, "the sink was dropped");
     }
 }

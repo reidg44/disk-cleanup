@@ -226,3 +226,86 @@ fn unreadable_folders_are_skipped_and_counted() {
     assert_eq!(report.unreadable, 1);
     assert_eq!(report.candidates.len(), 1);
 }
+
+/// Every folder's and single-link file's blocks under `dir`, counted by hand.
+fn blocks_by_hand(dir: &Path) -> u64 {
+    let mut total = fs::symlink_metadata(dir).unwrap().blocks() * 512;
+    for entry in fs::read_dir(dir).unwrap() {
+        let meta = entry.as_ref().unwrap().metadata().unwrap();
+        if meta.is_dir() {
+            total += blocks_by_hand(&entry.unwrap().path());
+        } else if meta.nlink() == 1 {
+            total += meta.blocks() * 512;
+        }
+    }
+    total
+}
+
+#[test]
+fn a_wide_scan_on_several_threads_finds_the_expected_report() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = TempDir::new().unwrap();
+    let h = &home.path().canonicalize().unwrap();
+    // Enough folders that every thread gets some work.
+    for i in 0..60 {
+        write_file(&h.join(format!("proj{i}/Cargo.toml")), 10);
+        for j in 0..5 {
+            write_file(&h.join(format!("proj{i}/target/d{j}/obj")), 4_000 + i * 10);
+        }
+        write_file(&h.join(format!("proj{i}/src/main.rs")), 100);
+    }
+    // In proj0's target: a file with both links inside (counted once), and
+    // one linked from outside (counted nowhere).
+    write_file(&h.join("proj0/target/d0/inner"), 300_000);
+    fs::hard_link(
+        h.join("proj0/target/d0/inner"),
+        h.join("proj0/target/d4/inner-link"),
+    )
+    .unwrap();
+    write_file(&h.join("store/outer"), 300_000);
+    fs::hard_link(h.join("store/outer"), h.join("proj0/target/d1/outer")).unwrap();
+    // A large file and two unreadable folders.
+    write_file(&h.join("media/movie"), 2_000_000);
+    for locked in ["locked-a/x", "deep/er/locked-b/x"] {
+        write_file(&h.join(locked), 10);
+    }
+    for locked in ["locked-a", "deep/er/locked-b"] {
+        fs::set_permissions(h.join(locked), fs::Permissions::from_mode(0o000)).unwrap();
+    }
+
+    let report = disk_cleanup::scan_all(
+        std::slice::from_ref(h),
+        &Excludes::builtin(h),
+        Some(1_000_000),
+    );
+    for locked in ["locked-a", "deep/er/locked-b"] {
+        fs::set_permissions(h.join(locked), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let inner = fs::symlink_metadata(h.join("proj0/target/d0/inner"))
+        .unwrap()
+        .blocks()
+        * 512;
+    let mut expected: Vec<(ClutterKind, PathBuf, u64)> = (0..60)
+        .map(|i| {
+            let target = h.join(format!("proj{i}/target"));
+            let extra = if i == 0 { inner } else { 0 };
+            let size = blocks_by_hand(&target) + extra;
+            (ClutterKind::BuildArtifact, target, size)
+        })
+        .collect();
+    let movie = h.join("media/movie");
+    let movie_size = fs::symlink_metadata(&movie).unwrap().blocks() * 512;
+    expected.push((ClutterKind::LargeFile, movie, movie_size));
+    expected.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
+
+    let got: Vec<(ClutterKind, PathBuf, u64)> = report
+        .candidates
+        .iter()
+        .map(|c| (c.clutter_kind, c.path.clone(), c.reclaimable_size))
+        .collect();
+    assert_eq!(got, expected);
+    assert_eq!(report.unreadable, 2);
+    // chmod 000 is EACCES, not a denied folder.
+    assert_eq!(report.denied, Vec::<PathBuf>::new());
+}

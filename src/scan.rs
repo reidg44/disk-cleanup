@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::exclude::Excludes;
 use crate::large_file;
+use crate::pool;
 use crate::progress::{self, Phase};
 use crate::reclaimable;
 
@@ -164,6 +165,18 @@ impl ScanReport {
         self.denied.extend(measured.denied);
     }
 
+    /// Adds `part`'s candidates, unreadable count, and denied folders (from
+    /// another thread or scan root), then sorts candidates largest first and
+    /// denied folders by path, so the result doesn't depend on the order
+    /// parts arrive in.
+    pub(crate) fn absorb(&mut self, part: Self) {
+        self.candidates.extend(part.candidates);
+        self.unreadable += part.unreadable;
+        self.denied.extend(part.denied);
+        sort_largest_first(&mut self.candidates);
+        self.denied.sort();
+    }
+
     /// Drops build artifacts and large files inside any of `folders` (tool
     /// caches and app caches), so no space is counted twice and nothing
     /// inside an in-use cache is picked.
@@ -290,12 +303,8 @@ pub fn scan_all(
         if inside_another {
             continue;
         }
-        let found = walk(root, excludes, large_file_min);
-        report.candidates.extend(found.candidates);
-        report.unreadable += found.unreadable;
-        report.denied.extend(found.denied);
+        report.absorb(walk(root, excludes, large_file_min));
     }
-    sort_largest_first(&mut report.candidates);
     report
 }
 
@@ -313,20 +322,16 @@ pub fn scan(scan_root: &Path, excludes: &Excludes) -> ScanReport {
 /// large files. A file inside a build artifact is never a large file.
 fn walk(scan_root: &Path, excludes: &Excludes, large_file_min: Option<u64>) -> ScanReport {
     progress::phase(&Phase::Scanning(scan_root.to_path_buf()));
-    walk_tree(scan_root, excludes, |found, report| match found {
-        Found::BuildArtifact(path) => {
-            let measured = reclaimable::measure(&path);
-            let reclaimable_size = measured.reclaimable_size;
-            report.add_skipped(measured);
-            report.candidates.push(Candidate {
-                clutter_kind: ClutterKind::BuildArtifact,
-                path,
-                reclaimable_size,
-                owners: Vec::new(),
-                in_use: false,
-                never_pre_ticked: None,
-            });
-        }
+    let mut artifacts = Vec::new();
+    let mut report = walk_tree(scan_root, excludes, |found, report| match found {
+        Found::BuildArtifact(path) => report.candidates.push(Candidate {
+            clutter_kind: ClutterKind::BuildArtifact,
+            path,
+            reclaimable_size: 0,
+            owners: Vec::new(),
+            in_use: false,
+            never_pre_ticked: None,
+        }),
         Found::File(entry) => {
             if let Some(min) = large_file_min
                 && let Some(candidate) = large_file::large_file(entry, min)
@@ -334,7 +339,26 @@ fn walk(scan_root: &Path, excludes: &Excludes, large_file_min: Option<u64>) -> S
                 report.candidates.push(candidate);
             }
         }
-    })
+    });
+    // Measure every build artifact at once, after the walk, so a big one
+    // gets every thread rather than the one that found it.
+    for candidate in &report.candidates {
+        if candidate.clutter_kind == ClutterKind::BuildArtifact {
+            artifacts.push(candidate.path.clone());
+        }
+    }
+    let mut sizes = artifacts.iter().zip(reclaimable::measure_all(&artifacts));
+    let mut skipped = ScanReport::default();
+    for candidate in &mut report.candidates {
+        if candidate.clutter_kind == ClutterKind::BuildArtifact
+            && let Some((_, measured)) = sizes.next()
+        {
+            candidate.reclaimable_size = measured.reclaimable_size;
+            skipped.add_skipped(measured);
+        }
+    }
+    report.absorb(skipped);
+    report
 }
 
 /// What [`walk_tree`] hands its visitor.
@@ -346,53 +370,62 @@ pub(crate) enum Found<'a> {
 }
 
 /// Walks `root` and hands each build artifact and regular file to `visit`,
-/// which fills the report. Returns the report, largest first.
+/// which fills the report. Returns the report, largest first, with the
+/// denied folders sorted.
 ///
+/// Reads folders on the scan's threads (see `pool`), each filling its own
+/// report, merged at the end, so `visit` runs on several threads at once.
 /// Never follows symlinks, never enters an exclude or a build artifact, and
 /// changes nothing on disk. A missing `root` finds nothing; any other folder
 /// that can't be read counts as unreadable.
 pub(crate) fn walk_tree(
     root: &Path,
     excludes: &Excludes,
-    mut visit: impl FnMut(Found<'_>, &mut ScanReport),
+    visit: impl Fn(Found<'_>, &mut ScanReport) + Sync,
 ) -> ScanReport {
     let mut report = ScanReport::default();
     if excludes.covers(root) {
         return report;
     }
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        progress::folder(&dir);
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if dir == root && e.kind() == io::ErrorKind::NotFound => break,
-            Err(e) => {
-                report.skip(&dir, &e);
-                continue;
-            }
-        };
-        for entry in entries.flatten() {
-            // DirEntry::file_type does not follow symlinks.
-            let Ok(file_type) = entry.file_type() else {
-                continue;
+    let parts = pool::run(
+        pool::threads(),
+        vec![root.to_path_buf()],
+        ScanReport::default,
+        |dir: PathBuf, report, more| {
+            progress::folder(&dir);
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(e) if dir == root && e.kind() == io::ErrorKind::NotFound => return,
+                Err(e) => {
+                    report.skip(&dir, &e);
+                    return;
+                }
             };
-            if !file_type.is_file() && !file_type.is_dir() {
-                continue;
+            for entry in entries.flatten() {
+                // DirEntry::file_type does not follow symlinks.
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if !file_type.is_file() && !file_type.is_dir() {
+                    continue;
+                }
+                let path = entry.path();
+                if excludes.contains(&path) {
+                    continue;
+                }
+                if file_type.is_file() {
+                    visit(Found::File(&entry), report);
+                } else if is_build_artifact(&path) {
+                    visit(Found::BuildArtifact(path), report);
+                } else {
+                    more.push(path);
+                }
             }
-            let path = entry.path();
-            if excludes.contains(&path) {
-                continue;
-            }
-            if file_type.is_file() {
-                visit(Found::File(&entry), &mut report);
-            } else if is_build_artifact(&path) {
-                visit(Found::BuildArtifact(path), &mut report);
-            } else {
-                stack.push(path);
-            }
-        }
+        },
+    );
+    for part in parts {
+        report.absorb(part);
     }
-    sort_largest_first(&mut report.candidates);
     report
 }
 

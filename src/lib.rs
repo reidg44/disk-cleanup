@@ -15,6 +15,7 @@ mod owner;
 mod permission;
 mod picker;
 mod plan;
+mod pool;
 mod progress;
 mod reclaimable;
 mod report;
