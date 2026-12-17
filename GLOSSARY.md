@@ -23,7 +23,9 @@ _Avoid_: build output, build dir
 
 **Tool cache**:
 A download or build cache kept by a developer tool or package manager (Cargo,
-Homebrew, uv, bun, npm), shared across projects.
+Homebrew, uv, pip, bun, npm, Go, pnpm, yarn, Xcode), shared across projects.
+Pre-ticked unless in use, except Xcode's DerivedData, which is ticked only by
+hand because Xcode's next build of each project is slow without it.
 _Avoid_: package cache, dev cache
 
 **App cache**:

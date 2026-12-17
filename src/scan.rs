@@ -94,6 +94,20 @@ pub struct Candidate {
     /// Whether its owner was running at scan time. An in-use candidate can't
     /// be ticked or trashed.
     pub in_use: bool,
+    /// Why it is never pre-ticked although its clutter kind usually is
+    /// (Xcode's `DerivedData`), or `None`. Like an app cache, it is ticked only
+    /// by hand.
+    #[serde(skip)]
+    pub never_pre_ticked: Option<&'static str>,
+}
+
+impl Candidate {
+    /// Whether the picker's "a" (tick all) ticks this candidate: its clutter
+    /// kind's rule, unless it is never pre-ticked.
+    #[must_use]
+    pub fn ticked_by_all(&self) -> bool {
+        self.clutter_kind.ticked_by_all() && self.never_pre_ticked.is_none()
+    }
 }
 
 /// Everything one scan found.
@@ -288,6 +302,7 @@ fn walk(scan_root: &Path, excludes: &Excludes, large_file_min: Option<u64>) -> S
                 reclaimable_size,
                 owners: Vec::new(),
                 in_use: false,
+                never_pre_ticked: None,
             });
         }
         Found::File(entry) => {

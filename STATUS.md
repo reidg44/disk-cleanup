@@ -2,16 +2,19 @@
 
 ## Resume here
 
-v1 (#1), the full-screen picker (map #15), and the silent picker trash (#26)
-are done. No ticket is open: start with `generate-ideas` or `new-ticket` to
-pick the next piece of work.
+v1 (#1), the full-screen picker (map #15), the silent picker trash (#26),
+and the Go, pnpm, yarn, and Xcode DerivedData tool caches (#27) are done.
+Next: #28 (Dart, SvelteKit, Nuxt, Turborepo, Parcel, and Terraform build
+artifacts); #29-#33 are ready after it.
 
 ## Where things stand
 
 - `disk-cleanup scan` finds build artifacts and large files under the scan
   roots (config `roots`, or `--root`), unopened downloads in `~/Downloads`
   (`src/large_file.rs`), tool caches at known locations
-  (`src/tool_cache.rs`, plus the config's `tool_caches`), and app caches,
+  (`src/tool_cache.rs`: Cargo, Homebrew, uv, pip, bun, npm, Go's module and
+  build caches, pnpm, yarn, and on macOS Xcode's DerivedData; plus the
+  config's `tool_caches`), and app caches,
   one per folder in `~/Library/Caches` or `~/.cache` (`src/app_cache.rs`,
   plus the config's `app_caches`), with reclaimable sizes, or JSON with
   `--json`. A cache whose owner runs is in use (`src/owner.rs`: one `ps`
@@ -55,6 +58,14 @@ pick the next piece of work.
 - v1 plan: parent issue #1.
 
 ## Notes for the next slices
+
+- A tool cache can be never pre-ticked (Xcode's DerivedData):
+  `CacheLocation::never_pre_ticked(why)` sets `Candidate::never_pre_ticked`,
+  which `plan`, `Candidate::ticked_by_all` (the picker's `a`), the Details
+  box (shows `why`), and the dry run's "Left out" line all read. It isn't in
+  `scan --json`.
+- Homebrew's yarn runs as `node .../yarn.js`; `owner::normalize` strips
+  `.js`, so it still matches the owner `yarn`. `go run` shows as `go`.
 
 - macOS `com.apple.*` daemons that `lsappinfo` doesn't list match an app
   cache only if the bundle id's last part is the daemon's process name.

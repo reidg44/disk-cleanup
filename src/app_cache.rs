@@ -68,6 +68,7 @@ pub fn in_folder(root: &Path, os: Os) -> (Vec<CacheLocation>, ScanReport) {
             CacheLocation {
                 path: e.path(),
                 owners: owners_from_name(&name, os),
+                never_pre_ticked: None,
             }
         })
         .collect();

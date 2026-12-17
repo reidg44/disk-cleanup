@@ -201,6 +201,7 @@ fn candidate(kind: ClutterKind, path: &str, size: u64) -> Candidate {
         reclaimable_size: size,
         owners: Vec::new(),
         in_use: false,
+        never_pre_ticked: None,
     }
 }
 

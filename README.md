@@ -42,7 +42,7 @@ cursor and why it is or isn't pre-ticked.
 | `q`, Esc, Ctrl-C | quit, trashing nothing |
 | `h` | help: what each color means, and the keys (any key closes it) |
 
-App caches and large files are never pre-ticked and `a` skips them: tick
+App caches, large files, and Xcode's DerivedData are never pre-ticked and `a` skips them: tick
 them one by one. In-use rows can't be ticked. In the confirm dialog ("Trash N
 candidates, <size>?") only `y` trashes; `n`, Esc or Enter go back with your
 ticks kept, and `q` or Ctrl-C quit. The picker needs a window of at least
@@ -68,12 +68,19 @@ needs your terminal to have Full Disk Access on macOS.
 Tool caches are found at known locations, wherever your scan roots are:
 Cargo's registry and git caches (`$CARGO_HOME`), Homebrew
 (`$HOMEBREW_CACHE`), uv (`$UV_CACHE_DIR`), pip (`$PIP_CACHE_DIR`), bun
-(`$BUN_INSTALL_CACHE_DIR`), and npm (`$npm_config_cache`, or `cache=` in
-`~/.npmrc`), using each tool's default folder on macOS or Linux when its
-variable isn't set. A tool cache whose owner (`cargo`, `brew`, `uv`, `pip`,
-`bun`, `npm`…) is running is **in use**: `scan` marks it `(in use)` (`"in_use": true` in JSON), the picker
+(`$BUN_INSTALL_CACHE_DIR`), npm (`$npm_config_cache`, or `cache=` in
+`~/.npmrc`), Go's module cache (`$GOMODCACHE`, or `$GOPATH/pkg/mod`) and
+build cache (`$GOCACHE`), pnpm's store (`$PNPM_HOME/store`), yarn
+(`$YARN_CACHE_FOLDER`), and on macOS Xcode's DerivedData, using each tool's
+default folder on macOS or Linux when its variable isn't set. A tool cache
+whose owner (`cargo`, `brew`, `uv`, `pip`, `bun`, `npm`, `go`, `pnpm`,
+`yarn`, Xcode or `xcodebuild`…) is running is **in use**: `scan` marks it `(in use)` (`"in_use": true` in JSON), the picker
 greys it out, and nothing trashes it, `--trash` included. The tool never runs
 a tool's own clean command; it moves the cache folder to the Trash.
+
+Xcode's DerivedData is never pre-ticked: `a` skips it and `--trash` never
+moves it, because Xcode's next build of each project is slow without it.
+Tick it by hand in the picker.
 
 App caches are each app's folder in `~/Library/Caches` (macOS) or
 `~/.cache` (Linux, `$XDG_CACHE_HOME` if set), minus the tool caches above.

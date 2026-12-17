@@ -144,6 +144,7 @@ mod tests {
             reclaimable_size: 42,
             owners: Vec::new(),
             in_use: false,
+            never_pre_ticked: None,
         };
         let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_000_000);
         history.record(&candidate, time, None).unwrap();

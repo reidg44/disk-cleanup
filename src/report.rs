@@ -70,6 +70,16 @@ pub fn render_dry_run(plan: &TrashPlan, dormant_days: u64) -> String {
             if in_use == 1 { "its" } else { "their" }
         );
     }
+    // Only Xcode's DerivedData is never pre-ticked within its clutter kind.
+    if plan
+        .left_out
+        .iter()
+        .any(|c| !c.in_use && c.never_pre_ticked.is_some())
+    {
+        out.push_str(
+            "Left out Xcode's DerivedData: each project's next build is slow without it, so only the picker trashes it.\n",
+        );
+    }
     let apps = count(ClutterKind::AppCache);
     if apps > 0 {
         let _ = writeln!(

@@ -369,11 +369,11 @@ impl Picker {
     }
 
     /// Ticks every build artifact and tool cache that isn't in use, or
-    /// unticks every row. App caches and large files keep their ticks: they
-    /// are ticked only by number.
+    /// unticks every row. App caches, large files, and Xcode's `DerivedData`
+    /// keep their ticks: they are ticked only by hand.
     pub fn set_all(&mut self, ticked: bool) {
         for row in &mut self.rows {
-            if ticked && !row.candidate.clutter_kind.ticked_by_all() {
+            if ticked && !row.candidate.ticked_by_all() {
                 continue;
             }
             row.ticked = ticked && !row.candidate.in_use;
@@ -430,6 +430,7 @@ mod tests {
             reclaimable_size: size,
             owners: Vec::new(),
             in_use: false,
+            never_pre_ticked: None,
         }
     }
 
@@ -508,6 +509,24 @@ mod tests {
         assert_eq!(paths(&picker.ticked()), vec!["/old/target", "/uv"]);
         let pre: Vec<bool> = picker.rows().iter().map(|r| r.pre_tickable).collect();
         assert_eq!(pre, vec![true, false, true], "the plan's offer is kept");
+    }
+
+    #[test]
+    fn tick_all_skips_a_cache_that_is_never_pre_ticked() {
+        let derived = Candidate {
+            clutter_kind: ClutterKind::ToolCache,
+            owners: vec!["Xcode".to_owned()],
+            never_pre_ticked: Some("Never pre-ticked: slow rebuild."),
+            ..candidate("/DerivedData", 4_000)
+        };
+        let mut picker = Picker::new(TrashPlan {
+            to_trash: vec![candidate("/old/target", 5_000)],
+            left_out: vec![derived],
+        });
+        picker.set_all(true);
+        assert_eq!(paths(&picker.ticked()), vec!["/old/target"]);
+        assert_eq!(picker.toggle(2), Ok(()), "ticked by hand");
+        assert_eq!(paths(&picker.ticked()), vec!["/old/target", "/DerivedData"]);
     }
 
     // The full-screen picker's keys (#17).

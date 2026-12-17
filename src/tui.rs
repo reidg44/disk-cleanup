@@ -469,6 +469,9 @@ fn reason(row: &Row) -> &'static str {
     if c.in_use {
         return "In use: its owner is running, so it can't be ticked.";
     }
+    if let Some(why) = c.never_pre_ticked {
+        return why;
+    }
     match (c.clutter_kind, row.pre_tickable) {
         (ClutterKind::BuildArtifact, true) => {
             "Pre-ticked: its project looks dormant, and a build recreates it."
@@ -814,7 +817,22 @@ mod tests {
                 vec![owner.to_owned()]
             },
             in_use,
+            never_pre_ticked: None,
         }
+    }
+
+    #[test]
+    fn details_say_why_derived_data_is_never_pre_ticked() {
+        let why = crate::tool_cache::DERIVED_DATA_WHY;
+        let mut c = candidate(ClutterKind::ToolCache, "/DD", 1, "Xcode", false);
+        c.never_pre_ticked = Some(why);
+        let row = Row {
+            candidate: c,
+            ticked: false,
+            pre_tickable: false,
+        };
+        assert_eq!(reason(&row), why);
+        assert!(why.contains("Xcode's next build"), "{why}");
     }
 
     /// A picker like a real run: two dormant build artifacts and an active

@@ -10,7 +10,8 @@ use std::time::SystemTime;
 
 use disk_cleanup::{
     CacheLocation, ClutterKind, Excludes, History, Os, OwnerCheck, ScanReport, TrashError, Trasher,
-    find_tool_caches, known_tool_caches, plan, render_dry_run, render_outcome, trash_candidates,
+    Which, find_tool_caches, known_tool_caches, plan, render_dry_run, render_outcome, restore,
+    trash_candidates,
 };
 use tempfile::TempDir;
 
@@ -308,4 +309,250 @@ fn npmrc_cache_moves_the_npm_cache_in_the_cli() {
         "{text}"
     );
     assert!(!text.contains(".npm/_cacache"), "{text}");
+}
+
+// Go, pnpm, yarn, and Xcode's DerivedData (#27).
+
+/// A canonical temp home holding Go's module cache (6 kB) and build cache
+/// (4 kB), the pnpm store (3 kB), and the yarn cache (2 kB) at their default
+/// Linux locations. Nothing else exists.
+fn home_with_new_caches() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    write_file(&home.join("go/pkg/mod/cache/download/a.zip"), 6_000);
+    write_file(&home.join(".cache/go-build/00/b"), 4_000);
+    write_file(&home.join(".local/share/pnpm/store/v10/files/c"), 3_000);
+    write_file(&home.join(".cache/yarn/v6/d"), 2_000);
+    (dir, home)
+}
+
+fn paths_owners(report: &ScanReport) -> Vec<(PathBuf, Vec<String>)> {
+    report
+        .candidates
+        .iter()
+        .map(|c| (c.path.clone(), c.owners.clone()))
+        .collect()
+}
+
+#[test]
+fn go_pnpm_and_yarn_caches_are_found_with_their_owners() {
+    let (_dir, home) = home_with_new_caches();
+    let report = find(&home, vec![]);
+    let owner = |o: &str| vec![o.to_owned()];
+    // Sizes round up to disk blocks and may tie, so order isn't compared.
+    let mut found = paths_owners(&report);
+    found.sort();
+    assert_eq!(
+        found,
+        vec![
+            (home.join(".cache/go-build"), owner("go")),
+            (home.join(".cache/yarn"), owner("yarn")),
+            (home.join(".local/share/pnpm/store"), owner("pnpm")),
+            (home.join("go/pkg/mod"), owner("go")),
+        ]
+    );
+    assert!(
+        report
+            .candidates
+            .iter()
+            .all(|c| c.reclaimable_size >= 2_000)
+    );
+    assert!(
+        report
+            .candidates
+            .iter()
+            .all(|c| c.never_pre_ticked.is_none())
+    );
+}
+
+#[test]
+fn gopls_alone_does_not_put_go_caches_in_use() {
+    let (_dir, home) = home_with_new_caches();
+    assert!(
+        find(&home, vec!["gopls"])
+            .candidates
+            .iter()
+            .all(|c| !c.in_use)
+    );
+    let report = find(&home, vec!["go", "pnpm", "yarn"]);
+    assert!(report.candidates.iter().all(|c| c.in_use));
+}
+
+#[test]
+fn go_pnpm_and_yarn_caches_are_pre_ticked_and_trashed() {
+    let (_dir, home) = home_with_new_caches();
+    let plan = plan(
+        find(&home, vec![]),
+        &Excludes::builtin(&home),
+        SystemTime::now(),
+    );
+    assert_eq!(plan.to_trash.len(), 4);
+    assert_eq!(plan.left_out, Vec::new());
+    let trash = RecordingTrash::default();
+    let history = History::new(home.join("state/history.jsonl"));
+    let outcome = trash_candidates(
+        plan.to_trash,
+        &trash,
+        &history,
+        &Running(vec![]),
+        &AtomicBool::new(false),
+    );
+    assert_eq!(outcome.trashed.len(), 4);
+    assert_eq!(trash.asked.borrow().len(), 4);
+}
+
+/// A canonical temp home holding Xcode's `DerivedData` (5 kB) and the yarn
+/// cache (2 kB) at their macOS locations.
+fn mac_home() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    write_file(
+        &home.join("Library/Developer/Xcode/DerivedData/App-abc/Build/x"),
+        5_000,
+    );
+    write_file(&home.join("Library/Caches/Yarn/v6/d"), 2_000);
+    (dir, home)
+}
+
+fn find_mac(home: &Path, running: Vec<&'static str>) -> ScanReport {
+    let caches = known_tool_caches(home, Os::MacOs, &|_| None);
+    find_tool_caches(&caches, &[], &Running(running))
+}
+
+#[test]
+fn derived_data_is_never_pre_ticked_and_the_dry_run_says_so() {
+    let (_dir, home) = mac_home();
+    let derived = home.join("Library/Developer/Xcode/DerivedData");
+    let report = find_mac(&home, vec![]);
+    assert_eq!(
+        paths_owners(&report),
+        vec![
+            (
+                derived.clone(),
+                vec!["Xcode".to_owned(), "xcodebuild".to_owned()]
+            ),
+            (home.join("Library/Caches/Yarn"), vec!["yarn".to_owned()]),
+        ]
+    );
+    let plan = plan(report, &Excludes::builtin(&home), SystemTime::now());
+    let ticked: Vec<&Path> = plan.to_trash.iter().map(|c| c.path.as_path()).collect();
+    assert_eq!(ticked, vec![home.join("Library/Caches/Yarn")]);
+    let left: Vec<&Path> = plan.left_out.iter().map(|c| c.path.as_path()).collect();
+    assert_eq!(left, vec![derived.as_path()]);
+    let text = render_dry_run(&plan, 30);
+    assert!(
+        text.contains("Left out Xcode's DerivedData: each project's next build is slow"),
+        "{text}"
+    );
+    assert!(!text.contains("in use"), "{text}");
+}
+
+#[test]
+fn derived_data_is_in_use_while_xcode_or_xcodebuild_runs() {
+    let (_dir, home) = mac_home();
+    for owner in ["Xcode", "xcodebuild"] {
+        let report = find_mac(&home, vec![owner]);
+        let derived = report
+            .candidates
+            .iter()
+            .find(|c| c.path.ends_with("DerivedData"))
+            .unwrap();
+        assert!(derived.in_use, "{owner}");
+    }
+}
+
+/// A Trash that moves paths into its own folder.
+struct MovingTrash(PathBuf);
+
+impl Trasher for MovingTrash {
+    fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
+        let landed = self.0.join(path.file_name().unwrap());
+        fs::rename(path, &landed).map_err(|e| TrashError::Failed(e.to_string()))?;
+        Ok(Some(landed))
+    }
+}
+
+/// Sets the permission bits of `path` to `mode`.
+fn chmod(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_read_only_go_module_cache_is_trashed_and_restored() {
+    let (_dir, home) = home_with_new_caches();
+    // Go writes a module's folder and files read-only.
+    let module = home.join("go/pkg/mod/example.com/m@v1.0.0");
+    let file = module.join("go.mod");
+    write_file(&file, 100);
+    chmod(&file, 0o444);
+    chmod(&module, 0o555);
+    chmod(&home.join("go/pkg/mod/example.com"), 0o555);
+    let go_mod: Vec<_> = find(&home, vec![])
+        .candidates
+        .into_iter()
+        .filter(|c| c.path.ends_with("go/pkg/mod"))
+        .collect();
+    let trash_dir = home.join("fake-trash");
+    fs::create_dir(&trash_dir).unwrap();
+    let history = History::new(home.join("state/history.jsonl"));
+
+    let outcome = trash_candidates(
+        go_mod,
+        &MovingTrash(trash_dir.clone()),
+        &history,
+        &Running(vec![]),
+        &AtomicBool::new(false),
+    );
+    assert_eq!(outcome.trashed.len(), 1, "{:?}", outcome.failed);
+    assert!(!file.exists());
+    assert!(trash_dir.join("mod/example.com/m@v1.0.0/go.mod").is_file());
+
+    let restored = restore(
+        &history.entries().unwrap(),
+        &Which::LastRun,
+        &trash_dir,
+        false,
+    );
+    assert_eq!(restored.restored.len(), 1);
+    assert!(file.is_file());
+    // Let the temp dir be removed.
+    chmod(&home.join("go/pkg/mod/example.com"), 0o755);
+    chmod(&module, 0o755);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn yarn_and_go_build_in_library_caches_are_tool_caches_not_app_caches() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    write_file(&home.join("Library/Caches/Yarn/v6/d"), 2_000);
+    write_file(&home.join("Library/Caches/go-build/00/b"), 2_000);
+    let out = run(&home, &["scan", "--json"], &[]);
+    assert!(out.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let kinds: Vec<(String, String)> = json["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["path"].as_str().unwrap().to_owned(),
+                e["clutter_kind"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    for folder in ["Yarn", "go-build"] {
+        let path = home
+            .join("Library/Caches")
+            .join(folder)
+            .display()
+            .to_string();
+        let found: Vec<&String> = kinds
+            .iter()
+            .filter(|(p, _)| *p == path)
+            .map(|(_, k)| k)
+            .collect();
+        assert_eq!(found, vec!["tool_cache"], "{folder}: {json}");
+    }
 }

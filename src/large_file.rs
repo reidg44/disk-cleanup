@@ -31,6 +31,7 @@ pub(crate) fn large_file(entry: &DirEntry, min: u64) -> Option<Candidate> {
         reclaimable_size,
         owners: Vec::new(),
         in_use: false,
+        never_pre_ticked: None,
     })
 }
 

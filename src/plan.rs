@@ -17,7 +17,8 @@ pub struct TrashPlan {
     /// Pre-tickable candidates, largest first: what `--trash` trashes.
     pub to_trash: Vec<Candidate>,
     /// Candidates left out because they aren't pre-tickable (build artifacts
-    /// of active projects, tool caches in use, app caches, large files),
+    /// of active projects, tool caches in use, Xcode's `DerivedData`, app
+    /// caches, large files),
     /// largest first.
     /// The picker shows them unticked.
     pub left_out: Vec<Candidate>,
@@ -34,7 +35,8 @@ impl TrashPlan {
 /// Splits a scan into what the picker would pre-tick and the rest. A build
 /// artifact is pre-tickable when its project (the folder holding it) is
 /// dormant: no file outside its build artifacts and `excludes` changed after
-/// `cutoff`. A tool cache is pre-tickable unless it is in use. An app cache
+/// `cutoff`. A tool cache is pre-tickable unless it is in use or never
+/// pre-ticked (Xcode's `DerivedData`). An app cache
 /// never is (clearing one can log the user out of its app), and neither is
 /// a large file, which is irreplaceable.
 #[must_use]
@@ -46,7 +48,7 @@ pub fn plan(report: ScanReport, excludes: &Excludes, cutoff: SystemTime) -> Tras
                 .path
                 .parent()
                 .is_some_and(|project| is_dormant(project, excludes, cutoff)),
-            ClutterKind::ToolCache => !candidate.in_use,
+            ClutterKind::ToolCache => !candidate.in_use && candidate.never_pre_ticked.is_none(),
             // Clearing an app cache can log the user out of the app, and a
             // large file can't be rebuilt.
             ClutterKind::AppCache | ClutterKind::LargeFile => false,
