@@ -7,13 +7,17 @@
 //! cursor, collapses groups, ticks rows and edits the filter; the full-screen
 //! picker (`src/tui.rs`) reads [`Picker::visible`], [`Picker::cursor`],
 //! [`Picker::message`] and [`Picker::group_stats`] to draw it. Nothing here
-//! knows about the terminal.
+//! knows about the terminal; for the treemap it is told the area the blocks
+//! fill ([`Picker::set_treemap_area`]), so arrows can move between them.
 
 use std::collections::BTreeSet;
+
+use ratatui::layout::Rect;
 
 use crate::plan::TrashPlan;
 use crate::restore::{Restorability, Restorable};
 use crate::scan::{Candidate, ClutterKind};
+use crate::treemap::{self, Direction, Tiles};
 
 /// One candidate in the picker and whether it is ticked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +126,11 @@ pub struct Picker {
     message: Option<String>,
     /// Whether the treemap shows in place of the list (`t`, `clean` only).
     treemap: bool,
+    /// The area the treemap's blocks fill, for moving between them.
+    treemap_area: Rect,
+    /// Whether the treemap's cursor is on the `N more` block. The list's
+    /// cursor stays where it was.
+    on_more_block: bool,
 }
 
 /// A key the full-screen picker reacts to. The terminal layer turns its own
@@ -148,6 +157,16 @@ pub enum Key {
     CtrlC,
     /// A printable character.
     Char(char),
+}
+
+/// The treemap block the cursor is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreemapCursor {
+    /// A candidate's block, by index in the layout's blocks.
+    Block(usize),
+    /// The `N more` block, which holds the candidates too small for a
+    /// block of their own.
+    More,
 }
 
 /// What the full-screen picker does after a key.
@@ -184,6 +203,9 @@ pub struct GroupStats {
 
 /// The message when Space lands on an in-use row.
 pub const IN_USE_MESSAGE: &str = "In use (its owner is running), so it can't be ticked.";
+
+/// The message when Space lands on the treemap's `N more` block.
+pub const MORE_MESSAGE: &str = "Small candidates share this block: tick them in the list.";
 
 /// The message when Enter is pressed with nothing ticked.
 pub const NOTHING_TICKED_MESSAGE: &str = "Nothing ticked";
@@ -303,11 +325,7 @@ impl Picker {
             return Action::Continue;
         }
         if self.treemap {
-            // Read-only for now: only `t` and Esc (back to the list) act.
-            if matches!(key, Key::Char('t') | Key::Esc) {
-                self.treemap = false;
-            }
-            return Action::Continue;
+            return self.handle_treemap(key);
         }
         match key {
             Key::Up | Key::Down | Key::Left | Key::Right => self.navigate(key),
@@ -321,11 +339,139 @@ impl Picker {
                 self.clamp_cursor();
             }
             Key::Esc | Key::Char('q') => return Action::Quit,
-            Key::Enter if self.ticked_count() > 0 => return Action::Confirm,
-            Key::Enter => self.message = Some(NOTHING_TICKED_MESSAGE.to_owned()),
+            Key::Enter => return self.enter(),
             Key::Char(_) | Key::Backspace | Key::CtrlC => {}
         }
         Action::Continue
+    }
+
+    /// Enter: the confirm step, or a message when nothing is ticked.
+    fn enter(&mut self) -> Action {
+        if self.ticked_count() > 0 {
+            return Action::Confirm;
+        }
+        self.message = Some(NOTHING_TICKED_MESSAGE.to_owned());
+        Action::Continue
+    }
+
+    /// A key in the treemap (#38): arrows move between blocks, Space ticks
+    /// the cursor's block, Enter confirms as in the list, and `t` or Esc go
+    /// back to the list, on the cursor's candidate. Other keys do nothing.
+    fn handle_treemap(&mut self, key: Key) -> Action {
+        let direction = match key {
+            Key::Char('t') | Key::Esc => {
+                self.treemap = false;
+                self.on_more_block = false;
+                return Action::Continue;
+            }
+            Key::Enter => return self.enter(),
+            Key::Space => {
+                match self.treemap_cursor(self.treemap_area) {
+                    Some(TreemapCursor::Block(_)) => self.toggle_at_cursor(),
+                    Some(TreemapCursor::More) => {
+                        self.message = Some(MORE_MESSAGE.to_owned());
+                    }
+                    None => {}
+                }
+                return Action::Continue;
+            }
+            Key::Up => Direction::Up,
+            Key::Down => Direction::Down,
+            Key::Left => Direction::Left,
+            Key::Right => Direction::Right,
+            Key::Char(_) | Key::Backspace | Key::CtrlC => return Action::Continue,
+        };
+        let (order, tiles) = self.treemap_layout(self.treemap_area);
+        let rects: Vec<Rect> = tiles.blocks.iter().chain(&tiles.more).copied().collect();
+        let more = tiles.blocks.len();
+        let to = match self.cursor_in(&order, &tiles) {
+            Some(TreemapCursor::Block(from)) => treemap::nearest(&rects, from, direction),
+            Some(TreemapCursor::More) => treemap::nearest(&rects, more, direction),
+            // No block has the cursor yet: start at the largest.
+            None => (!rects.is_empty()).then_some(0),
+        };
+        match to {
+            None => {}
+            Some(b) if b == more => self.on_more_block = true,
+            Some(b) => {
+                self.on_more_block = false;
+                self.point_at(order[b]);
+            }
+        }
+        Action::Continue
+    }
+
+    /// Moves the list's cursor to row `i`, opening its group if it is
+    /// collapsed.
+    fn point_at(&mut self, i: usize) {
+        self.collapsed.remove(&self.rows[i].group);
+        if let Some(at) = self.visible().iter().position(|e| *e == Entry::Row(i)) {
+            self.cursor = at;
+        }
+    }
+
+    /// Tells the picker the area the treemap's blocks fill, so arrows move
+    /// between the blocks drawn there.
+    pub fn set_treemap_area(&mut self, area: Rect) {
+        self.treemap_area = area;
+        if self.treemap_layout(area).1.more.is_none() {
+            // The `N more` block is gone at this size.
+            self.on_more_block = false;
+        }
+    }
+
+    /// The treemap's rows, by index in [`Picker::rows`]: the rows the filter
+    /// shows, largest first, then by path.
+    #[must_use]
+    pub fn treemap_order(&self) -> Vec<usize> {
+        let mut order = self.filtered();
+        order.sort_by(|&a, &b| {
+            let (a, b) = (&self.rows[a].candidate, &self.rows[b].candidate);
+            b.reclaimable_size
+                .cmp(&a.reclaimable_size)
+                .then(a.path.cmp(&b.path))
+        });
+        order
+    }
+
+    /// The treemap over `area`: [`Picker::treemap_order`], and the blocks
+    /// laid out for it. Block `k` is row `order[k]`; the `N more` block
+    /// holds the rows after the last block.
+    #[must_use]
+    pub fn treemap_layout(&self, area: Rect) -> (Vec<usize>, Tiles) {
+        let order = self.treemap_order();
+        let sizes: Vec<u64> = order
+            .iter()
+            .map(|&i| self.rows[i].candidate.reclaimable_size)
+            .collect();
+        let tiles = treemap::layout(area, &sizes);
+        (order, tiles)
+    }
+
+    /// The treemap block the cursor is on, over `area` (also the `N more`
+    /// block when the list's cursor is on a row folded into it). `None` when
+    /// the list's cursor is on a group header.
+    #[must_use]
+    pub fn treemap_cursor(&self, area: Rect) -> Option<TreemapCursor> {
+        let (order, tiles) = self.treemap_layout(area);
+        self.cursor_in(&order, &tiles)
+    }
+
+    /// [`Picker::treemap_cursor`] in a layout already made.
+    fn cursor_in(&self, order: &[usize], tiles: &Tiles) -> Option<TreemapCursor> {
+        let more = tiles.more.map(|_| TreemapCursor::More);
+        if self.on_more_block {
+            return more;
+        }
+        let Some(Entry::Row(i)) = self.visible().get(self.cursor).copied() else {
+            return None;
+        };
+        let at = order.iter().position(|&r| r == i)?;
+        if at < tiles.blocks.len() {
+            Some(TreemapCursor::Block(at))
+        } else {
+            more
+        }
     }
 
     /// Moves the cursor (Up, Down) or collapses or expands the cursor's
@@ -1146,12 +1292,6 @@ mod tests {
         let (cursor, ticked) = (picker.cursor(), ticked_paths(&picker));
         picker.handle(Key::Char('t'));
         for key in [
-            Key::Up,
-            Key::Down,
-            Key::Left,
-            Key::Right,
-            Key::Space,
-            Key::Enter,
             Key::Backspace,
             Key::Char('a'),
             Key::Char('n'),
@@ -1223,5 +1363,165 @@ mod tests {
         press(&mut picker, &[Key::Enter, Key::Down, Key::Space, Key::Left]);
         assert_eq!(picker.cursor(), 0);
         assert_eq!(picker.ticked_count(), 3);
+    }
+
+    // Moving and ticking in the treemap (#38).
+
+    /// The treemap's area in these tests.
+    const MAP: Rect = Rect::new(0, 0, 40, 10);
+
+    /// [`mixed`] in the treemap, laid out over 40x10 cells as: cargo's
+    /// registry (0) and `node_modules` (1) side by side at the left, then
+    /// `/old/target` (2) at the top right over `/uv` (3), `/b/target` (4)
+    /// and `/app/Cache` (5).
+    fn in_treemap() -> Picker {
+        let mut picker = mixed();
+        picker.set_treemap_area(MAP);
+        picker.handle(Key::Char('t'));
+        picker
+    }
+
+    #[test]
+    fn arrows_move_the_cursor_through_the_blocks() {
+        let mut picker = in_treemap();
+        assert_eq!(picker.treemap_cursor(MAP), None);
+        picker.handle(Key::Right);
+        assert_eq!(
+            at_cursor(&picker),
+            "/cargo/registry",
+            "starts at the largest"
+        );
+        let mut went = Vec::new();
+        for key in [
+            Key::Right,
+            Key::Right,
+            Key::Right,
+            Key::Up,
+            Key::Down,
+            Key::Down,
+            Key::Left,
+        ] {
+            picker.handle(key);
+            went.push(at_cursor(&picker));
+        }
+        // From `node_modules`, `/uv`'s center is closer than
+        // `/old/target`'s.
+        assert_eq!(
+            went,
+            [
+                "/new/node_modules",
+                "/uv",
+                "/b/target",
+                "/old/target",
+                "/b/target",
+                "/app/Cache",
+                "/uv"
+            ]
+        );
+        assert!(picker.is_treemap());
+    }
+
+    #[test]
+    fn no_block_that_way_keeps_the_cursor() {
+        let mut picker = in_treemap();
+        press(&mut picker, &[Key::Right, Key::Left]);
+        assert_eq!(at_cursor(&picker), "/cargo/registry");
+        press(
+            &mut picker,
+            &[Key::Right, Key::Right, Key::Right, Key::Down],
+        );
+        assert_eq!(at_cursor(&picker), "/app/Cache");
+        for key in [Key::Right, Key::Down] {
+            picker.handle(key);
+            assert_eq!(at_cursor(&picker), "/app/Cache", "{key:?}");
+        }
+    }
+
+    #[test]
+    fn space_ticks_the_cursors_block_but_not_an_in_use_one() {
+        let mut picker = in_treemap();
+        picker.handle(Key::Space);
+        assert_eq!(picker.ticked_count(), 3, "no block has the cursor yet");
+        picker.handle(Key::Right);
+        picker.handle(Key::Space);
+        assert_eq!(picker.message(), Some(IN_USE_MESSAGE));
+        assert!(!ticked_paths(&picker).contains(&"/cargo/registry".to_owned()));
+        press(&mut picker, &[Key::Right, Key::Space]);
+        assert!(ticked_paths(&picker).contains(&"/new/node_modules".to_owned()));
+        press(&mut picker, &[Key::Space]);
+        assert!(!ticked_paths(&picker).contains(&"/new/node_modules".to_owned()));
+        assert!(picker.is_treemap());
+    }
+
+    #[test]
+    fn enter_in_the_treemap_confirms_as_in_the_list() {
+        let mut picker = in_treemap();
+        assert_eq!(picker.handle(Key::Enter), Action::Confirm);
+        picker.set_all(false);
+        assert_eq!(picker.handle(Key::Enter), Action::Continue);
+        assert_eq!(picker.message(), Some(NOTHING_TICKED_MESSAGE));
+    }
+
+    #[test]
+    fn going_back_lands_on_the_cursors_candidate_in_the_list() {
+        let mut picker = in_treemap();
+        press(&mut picker, &[Key::Right; 4]);
+        assert_eq!(at_cursor(&picker), "/b/target");
+        picker.handle(Key::Esc);
+        assert!(!picker.is_treemap());
+        assert_eq!(at_cursor(&picker), "/b/target");
+        // A block in a collapsed group opens the group, so the list can
+        // show it.
+        let mut picker = mixed();
+        picker.set_treemap_area(MAP);
+        press(&mut picker, &[Key::Down; 4]);
+        picker.handle(Key::Left);
+        assert!(picker.is_collapsed(ClutterKind::ToolCache));
+        press(&mut picker, &[Key::Char('t'), Key::Up, Key::Char('t')]);
+        assert!(!picker.is_collapsed(ClutterKind::ToolCache));
+        assert_eq!(at_cursor(&picker), "/cargo/registry");
+    }
+
+    #[test]
+    fn the_more_block_takes_the_cursor_but_not_a_tick() {
+        let mut picker = Picker::new(TrashPlan {
+            to_trash: vec![
+                candidate("/big", 1_000_000),
+                candidate("/tiny/1", 1),
+                candidate("/tiny/2", 1),
+            ],
+            left_out: Vec::new(),
+        });
+        let area = Rect::new(0, 0, 20, 4);
+        picker.set_treemap_area(area);
+        let (_, tiles) = picker.treemap_layout(area);
+        assert_eq!(tiles.blocks.len(), 1);
+        let more = tiles.more.expect("the tiny ones share a block");
+        assert!(more.x > 0, "the more block is right of /big: {tiles:?}");
+        press(&mut picker, &[Key::Down, Key::Char('t'), Key::Right]);
+        assert_eq!(picker.treemap_cursor(area), Some(TreemapCursor::More));
+        assert_eq!(at_cursor(&picker), "/big", "the list cursor stays");
+        let ticked = picker.ticked_count();
+        picker.handle(Key::Space);
+        assert_eq!(picker.message(), Some(MORE_MESSAGE));
+        assert_eq!(picker.ticked_count(), ticked);
+        assert_eq!(picker.handle(Key::Enter), Action::Confirm);
+        picker.handle(Key::Left);
+        assert_eq!(picker.treemap_cursor(area), Some(TreemapCursor::Block(0)));
+        press(&mut picker, &[Key::Right, Key::Esc]);
+        assert_eq!(at_cursor(&picker), "/big");
+        picker.handle(Key::Char('t'));
+        assert_eq!(
+            picker.treemap_cursor(area),
+            Some(TreemapCursor::Block(0)),
+            "back in the treemap, the cursor is off the more block"
+        );
+        // A size without the more block drops the cursor off it, so it
+        // doesn't come back there when the size does.
+        press(&mut picker, &[Key::Right]);
+        assert_eq!(picker.treemap_cursor(area), Some(TreemapCursor::More));
+        picker.set_treemap_area(Rect::default());
+        picker.set_treemap_area(area);
+        assert_eq!(picker.treemap_cursor(area), Some(TreemapCursor::Block(0)));
     }
 }

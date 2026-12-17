@@ -2,9 +2,10 @@
 
 ## Resume here
 
-Next: #38 (move and tick in the picker's treemap), the last ready ticket.
-Start with `/reidg44-skills:next-ticket`. Done so far: v1 through #37 (the
-growers under "Since last scan"); `gh issue list --state closed` has the rest.
+No ready tickets are left: v1 through #38 (moving and ticking in the
+treemap) is done, and `gh issue list --state closed` has the rest. Next:
+`/reidg44-skills:generate-ideas` or `/reidg44-skills:new-ticket` for the
+next piece of work, then `/reidg44-skills:next-ticket`.
 
 ## Where things stand
 
@@ -58,16 +59,25 @@ growers under "Since last scan"); `gh issue list --state closed` has the rest.
 
 ## Notes for the next slices
 
-- The treemap (#35): `t` in `clean`'s picker sets `Picker::is_treemap`;
-  there only `t`/Esc (back), `h`, and Ctrl-C act (`Screen` also skips `x`).
-  `src/treemap.rs::layout` is squarified on half-height units (cells are
-  2:1) with rounded shared edges, so blocks tile exactly; sizes too small
-  for a cell fold into one `N more` block that gets at least ~2 cells.
-  `tui::draw_treemap` lays out `Picker::filtered` (the filter applies,
-  folded groups still show), largest first; the list cursor's block is
-  drawn reversed. The list's hint line has three widths (`hint_tiers`:
-  91, 77 and 56 columns), and in `clean` each one names `t`. For #38: block order is `filtered` sorted by size, then
-  path, and the cursor still lives in `visible()` indexes.
+- The treemap (#35, #38): `t` in `clean`'s picker sets `Picker::is_treemap`.
+  There arrows move between blocks (`treemap::nearest`: the closest center
+  on that side, a row counting as two columns), Space ticks with the list's
+  rules, Enter confirms, `t`/Esc go back, `h` and Ctrl-C act; other keys do
+  nothing (`Screen` also skips `x`). The treemap cursor is the list's
+  cursor (`visible()` index): moving onto a block in a collapsed group opens
+  the group. The `N more` block takes the cursor (`on_more_block`, list
+  cursor unchanged) but not a tick. `Picker::treemap_layout(area)` is the
+  one layout for drawing and moving; `Screen::set_screen_size` (event loop,
+  before each key) gives the picker the blocks' area, so tests call it too.
+  The center rule can feel odd: Up from a tall left block may jump to a
+  top-right block whose center is higher. `src/treemap.rs::layout` is
+  squarified on half-height units (cells are 2:1) with rounded shared
+  edges; sizes too small for a cell fold into one `N more` block that gets
+  at least ~2 cells. The list's hint line has three widths (`hint_tiers`:
+  91, 77 and 56 columns), each naming `t`; the treemap's is 55 columns
+  (cut at narrow widths when a filter prefix shows).
+- `cargo-insta` isn't installed here: `INSTA_UPDATE=always cargo test --lib`
+  writes changed snapshots; review them with `git diff src/snapshots`.
 
 - Scan records (#34): `src/scan_record.rs` keeps `scans.jsonl` beside
   `history.jsonl`; `remember_scan` in `src/main.rs` records every `scan`

@@ -21,10 +21,9 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
-use crate::picker::{Action, Entry, Group, Key, Picker, Purpose, Row};
+use crate::picker::{Action, Entry, Group, Key, Picker, Purpose, Row, TreemapCursor};
 use crate::report::{candidates, human_size};
 use crate::scan::{Candidate, ClutterKind};
-use crate::treemap;
 
 /// The smallest screen the picker draws in. Below it, only the too-small
 /// screen shows.
@@ -138,6 +137,13 @@ impl Screen {
         self.confirming
     }
 
+    /// Tells the picker the screen's size, so arrows in the treemap move
+    /// between the blocks as they are drawn there.
+    pub fn set_screen_size(&mut self, width: u16, height: u16) {
+        self.picker
+            .set_treemap_area(treemap_blocks_area(width, height));
+    }
+
     /// Whether the help screen is open.
     #[must_use]
     pub fn is_helping(&self) -> bool {
@@ -249,6 +255,7 @@ fn event_loop(
             continue;
         };
         let size = terminal.size()?;
+        screen.set_screen_size(size.width, size.height);
         match screen.handle(key, too_small(size.width, size.height)) {
             Outcome::Continue => {}
             Outcome::Chosen(chosen) => return Ok(Some(chosen)),
@@ -271,12 +278,7 @@ pub fn draw(frame: &mut Frame, screen: &Screen) {
     }
     let picker = &screen.picker;
     if picker.is_treemap() {
-        let [title, map, hints] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Min(3),
-            Constraint::Length(1),
-        ])
-        .areas(area);
+        let [title, map, hints] = treemap_screen_areas(area);
         frame.render_widget(title_line(picker), title);
         draw_treemap(frame, picker, map);
         frame.render_widget(treemap_hint_line(picker), hints);
@@ -310,25 +312,40 @@ fn draw_list_screen(frame: &mut Frame, picker: &Picker, area: Rect) {
     frame.render_widget(hint_line(picker, hints.width), hints);
 }
 
+/// The treemap screen's title line, map, and hint line.
+fn treemap_screen_areas(area: Rect) -> [Rect; 3] {
+    Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(3),
+        Constraint::Length(1),
+    ])
+    .areas(area)
+}
+
+/// The treemap's border.
+fn treemap_border() -> Block<'static> {
+    Block::bordered()
+        .border_style(Style::new().cyan())
+        .title(Line::from(" Treemap ").bold())
+}
+
+/// Where the treemap's blocks go on a `width` x `height` screen.
+fn treemap_blocks_area(width: u16, height: u16) -> Rect {
+    let [_, map, _] = treemap_screen_areas(Rect::new(0, 0, width, height));
+    treemap_border().inner(map)
+}
+
 /// The treemap (#35): one block per candidate the filter shows, sized by
 /// reclaimable size, largest first, in its clutter kind's color. Ticked
-/// blocks start with `✓`, in-use ones are grey, the list cursor's candidate
-/// is drawn reversed, and blocks too small for a cell share one `N more`
+/// blocks start with `✓`, in-use ones are grey, the cursor's block (#38) is
+/// drawn reversed, and blocks too small for a cell share one `N more`
 /// block.
 fn draw_treemap(frame: &mut Frame, picker: &Picker, area: Rect) {
-    let block = Block::bordered()
-        .border_style(Style::new().cyan())
-        .title(Line::from(" Treemap ").bold());
+    let block = treemap_border();
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let rows = picker.rows();
-    let mut shown = picker.filtered();
-    shown.sort_by(|&a, &b| {
-        let (a, b) = (&rows[a].candidate, &rows[b].candidate);
-        b.reclaimable_size
-            .cmp(&a.reclaimable_size)
-            .then(a.path.cmp(&b.path))
-    });
+    let (shown, tiles) = picker.treemap_layout(inner);
     if shown.is_empty() {
         frame.render_widget(
             Paragraph::new("No candidates match the filter.").dim(),
@@ -336,21 +353,17 @@ fn draw_treemap(frame: &mut Frame, picker: &Picker, area: Rect) {
         );
         return;
     }
-    let sizes: Vec<u64> = shown
-        .iter()
-        .map(|&i| rows[i].candidate.reclaimable_size)
-        .collect();
-    let tiles = treemap::layout(inner, &sizes);
-    let cursor = match picker.visible().get(picker.cursor()) {
-        Some(Entry::Row(i)) => Some(*i),
-        _ => None,
-    };
-    for (&rect, &i) in tiles.blocks.iter().zip(&shown) {
-        let row = &rows[i];
-        let mut style = tile_style(row);
-        if cursor == Some(i) {
-            style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
+    let cursor = picker.treemap_cursor(inner);
+    let at_cursor = |style: Style, here: TreemapCursor| {
+        if cursor == Some(here) {
+            style.add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        } else {
+            style
         }
+    };
+    for (b, (&rect, &i)) in tiles.blocks.iter().zip(&shown).enumerate() {
+        let row = &rows[i];
+        let style = at_cursor(tile_style(row), TreemapCursor::Block(b));
         let mark = if row.ticked { "✓ " } else { "" };
         let name = format!("{mark}{}", short_name(&row.candidate.path));
         draw_tile(frame, rect, style, &name, row.candidate.reclaimable_size);
@@ -364,7 +377,7 @@ fn draw_treemap(frame: &mut Frame, picker: &Picker, area: Rect) {
         draw_tile(
             frame,
             rect,
-            Style::new().black().on_gray(),
+            at_cursor(Style::new().black().on_gray(), TreemapCursor::More),
             &format!("{} more", rest.len()),
             size,
         );
@@ -445,15 +458,25 @@ fn short_name(path: &Path) -> String {
     parts.into_iter().rev().collect::<Vec<_>>().join("/")
 }
 
-/// The treemap's hint line: how to go back, and help.
+/// The treemap's hint line: moving, ticking, trashing, going back, and
+/// help. 55 columns, so it fits [`MIN_WIDTH`].
 fn treemap_hint_line(picker: &Picker) -> Line<'static> {
+    if let Some(message) = picker.message() {
+        return Line::from(message.to_owned()).yellow();
+    }
     let key = |s: &'static str| Span::raw(s).cyan().bold();
     let words = |s: &'static str| Span::raw(s).dim();
     let mut spans = vec![
+        key("↑↓←→"),
+        words(" move  "),
+        key("Space"),
+        words(" tick  "),
+        key("Enter"),
+        words(" trash…  "),
         key("t"),
         words("/"),
         key("Esc"),
-        words(" back to the list  "),
+        words(" list  "),
         key("h"),
         words(" help"),
     ];
@@ -1135,7 +1158,7 @@ fn help_keys(restoring: bool) -> Vec<Line<'static>> {
         lines.push(Line::from(vec![
             words("  "),
             key("t"),
-            words(" treemap: blocks sized by reclaimable size"),
+            words(" treemap by size: arrows move, Space ticks"),
         ]));
     }
     lines
@@ -1825,6 +1848,7 @@ mod tests {
             ));
         }
         let mut screen = Screen::new(Picker::new(plan));
+        screen.set_screen_size(80, 24);
         for &key in keys {
             assert_eq!(screen.handle(key, false), Outcome::Continue, "{key:?}");
         }
@@ -1883,7 +1907,7 @@ mod tests {
         for gone in ["ubuntu", "pip", "cargo", "index", "more"] {
             assert!(try_find(buffer, gone, 2).is_none(), "{gone}");
         }
-        find(buffer, "[/projects] t/Esc back to the list");
+        find(buffer, "[/projects] ↑↓←→ move");
         let none = treemap_screen(&[Key::Char('/'), Key::Char('z'), Key::Enter, Key::Char('t')]);
         find(
             render(&none, 80, 24).backend().buffer(),
@@ -1904,7 +1928,7 @@ mod tests {
             screen.picker().is_treemap(),
             "closing help goes back to the treemap"
         );
-        for key in [Key::Enter, Key::Char('q'), Key::Space] {
+        for key in [Key::Char('q'), Key::Char('a'), Key::Backspace] {
             assert_eq!(screen.handle(key, false), Outcome::Continue, "{key:?}");
             assert!(!screen.is_confirming() && screen.picker().is_treemap());
         }
@@ -1913,6 +1937,59 @@ mod tests {
         assert_eq!(screen.picker().cursor(), 1, "the list cursor is kept");
         let mut screen = treemap_screen(&[Key::Char('t')]);
         assert_eq!(screen.handle(Key::CtrlC, false), Outcome::Quit);
+    }
+
+    // Moving and ticking in the treemap (#38).
+
+    #[test]
+    fn treemap_cursor_moved_snapshot() {
+        let screen = treemap_screen(&[Key::Down, Key::Char('t'), Key::Right, Key::Space]);
+        assert_ne!(screen.picker().cursor(), 1, "the cursor left old-game");
+        let terminal = render(&screen, 80, 24);
+        insta::assert_snapshot!("80x24_treemap_moved", terminal.backend());
+        // The snapshot is text: the highlight moved with the cursor.
+        let buffer = terminal.backend().buffer();
+        let reversed = |text| {
+            let (x, y) = find(buffer, text);
+            buffer[(x, y)].modifier.contains(Modifier::REVERSED)
+        };
+        assert!(reversed("✓ …nloads/ubuntu-24.04.iso"));
+        assert!(!reversed("✓ old-game/target"));
+    }
+
+    #[test]
+    fn enter_in_the_treemap_opens_the_confirm_dialog() {
+        let mut screen = treemap_screen(&[Key::Down, Key::Char('t')]);
+        assert_eq!(screen.handle(Key::Enter, false), Outcome::Continue);
+        assert!(screen.is_confirming());
+        assert_eq!(screen.handle(Key::Esc, false), Outcome::Continue);
+        assert!(!screen.is_confirming() && screen.picker().is_treemap());
+        screen.handle(Key::Enter, false);
+        assert!(matches!(
+            screen.handle(Key::Char('y'), false),
+            Outcome::Chosen(_)
+        ));
+    }
+
+    #[test]
+    fn the_more_block_is_drawn_reversed_under_the_cursor() {
+        let mut screen = treemap_screen(&[Key::Down, Key::Char('t')]);
+        let area = treemap_blocks_area(80, 24);
+        // Walk the blocks until the cursor reaches the more block.
+        let mut steps = 0;
+        while screen.picker().treemap_cursor(area) != Some(TreemapCursor::More) {
+            let key = [Key::Right, Key::Down][steps % 2];
+            screen.handle(key, false);
+            steps += 1;
+            assert!(steps < 40, "the more block is reachable");
+        }
+        let terminal = render(&screen, 80, 24);
+        let buffer = terminal.backend().buffer();
+        let (x, y) = find(buffer, "5 more");
+        assert!(buffer[(x, y)].modifier.contains(Modifier::REVERSED));
+        screen.handle(Key::Space, false);
+        let terminal = render(&screen, 80, 24);
+        find(terminal.backend().buffer(), crate::picker::MORE_MESSAGE);
     }
 
     #[test]

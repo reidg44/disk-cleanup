@@ -73,6 +73,54 @@ pub fn layout(area: Rect, sizes: &[u64]) -> Tiles {
     }
 }
 
+/// A way to move between blocks with the arrow keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// Toward the top.
+    Up,
+    /// Toward the bottom.
+    Down,
+    /// Toward the left.
+    Left,
+    /// Toward the right.
+    Right,
+}
+
+/// The block an arrow moves to from `blocks[from]` (#38): the one whose
+/// center is closest, among blocks whose center lies on that side of
+/// `from`'s center. `None` when no block lies that way. Distance is
+/// measured as it looks on screen (a cell is twice as tall as wide); a tie
+/// goes to the first block.
+#[must_use]
+pub fn nearest(blocks: &[Rect], from: usize, direction: Direction) -> Option<usize> {
+    // Centers in half-cell units (doubled), so they stay whole.
+    let center = |r: &Rect| {
+        (
+            2 * i64::from(r.x) + i64::from(r.width),
+            2 * i64::from(r.y) + i64::from(r.height),
+        )
+    };
+    let (fx, fy) = center(blocks.get(from)?);
+    blocks
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != from)
+        .filter_map(|(i, r)| {
+            let (x, y) = center(r);
+            let (dx, dy) = (x - fx, y - fy);
+            let that_way = match direction {
+                Direction::Up => dy < 0,
+                Direction::Down => dy > 0,
+                Direction::Left => dx < 0,
+                Direction::Right => dx > 0,
+            };
+            // A cell is twice as tall as it is wide.
+            that_way.then_some((dx * dx + 4 * dy * dy, i))
+        })
+        .min()
+        .map(|(_, i)| i)
+}
+
 /// A size as a layout weight.
 #[expect(clippy::cast_precision_loss, reason = "a layout needs no exact bytes")]
 fn weight(size: u64) -> f64 {
@@ -277,6 +325,92 @@ mod tests {
     fn nothing_to_lay_out() {
         assert_eq!(layout(Rect::new(0, 0, 10, 10), &[]), Tiles::default());
         assert_eq!(layout(Rect::new(0, 0, 0, 10), &[5]), Tiles::default());
+    }
+
+    // Moving between blocks (#38).
+
+    /// A 2x2 grid of 10x5 blocks: 0 top left, 1 top right, 2 bottom left,
+    /// 3 bottom right.
+    const GRID: [Rect; 4] = [
+        Rect::new(0, 0, 10, 5),
+        Rect::new(10, 0, 10, 5),
+        Rect::new(0, 5, 10, 5),
+        Rect::new(10, 5, 10, 5),
+    ];
+
+    #[test]
+    fn arrows_move_to_the_neighbour_that_way() {
+        use Direction::{Down, Left, Right, Up};
+        assert_eq!(nearest(&GRID, 0, Right), Some(1));
+        assert_eq!(nearest(&GRID, 0, Down), Some(2));
+        assert_eq!(nearest(&GRID, 3, Up), Some(1));
+        assert_eq!(nearest(&GRID, 3, Left), Some(2));
+    }
+
+    #[test]
+    fn no_block_that_way_gives_none() {
+        use Direction::{Down, Left, Right, Up};
+        assert_eq!(nearest(&GRID, 0, Up), None);
+        assert_eq!(nearest(&GRID, 0, Left), None);
+        assert_eq!(nearest(&GRID, 3, Down), None);
+        assert_eq!(nearest(&GRID, 3, Right), None);
+        assert_eq!(nearest(&GRID[..1], 0, Right), None, "one block");
+        assert_eq!(nearest(&[], 0, Right), None, "no blocks");
+        assert_eq!(nearest(&GRID, 9, Right), None, "no such block");
+    }
+
+    #[test]
+    fn the_closest_center_wins_measured_as_it_looks() {
+        // A tall block at the left, three stacked at the right.
+        let blocks = [
+            Rect::new(0, 0, 20, 12),
+            Rect::new(20, 0, 20, 4),
+            Rect::new(20, 4, 20, 4),
+            Rect::new(20, 8, 20, 4),
+        ];
+        assert_eq!(nearest(&blocks, 0, Direction::Right), Some(2), "level");
+        assert_eq!(nearest(&blocks, 1, Direction::Left), Some(0));
+        assert_eq!(nearest(&blocks, 1, Direction::Down), Some(2));
+        // Centers: 0 at (10, 2), 1 at (5, 6), 2 at (14, 6). 0 → down: 1 is
+        // 5 columns and 4 rows off, 2 is 4 columns and 4 rows off.
+        let blocks = [
+            Rect::new(6, 0, 8, 4),
+            Rect::new(0, 4, 10, 4),
+            Rect::new(10, 4, 8, 4),
+        ];
+        assert_eq!(nearest(&blocks, 0, Direction::Down), Some(2));
+        // A row counts as two columns: 2 right and 1 down (2² + 2² = 8)
+        // beats 3 right and level (3² = 9).
+        let blocks = [
+            Rect::new(0, 0, 2, 2),
+            Rect::new(2, 1, 2, 2),
+            Rect::new(3, 0, 2, 2),
+        ];
+        assert_eq!(nearest(&blocks, 0, Direction::Right), Some(1));
+    }
+
+    #[test]
+    fn nearest_works_on_a_real_layout() {
+        let area = Rect::new(0, 0, 78, 20);
+        let tiles = layout(area, &[12_400, 6_000, 3_200, 2_100, 1_300, 850, 640]);
+        let b = &tiles.blocks;
+        // Every block is reachable from the first, by some path of arrows.
+        let mut seen = vec![false; b.len()];
+        let mut todo = vec![0];
+        while let Some(i) = todo.pop() {
+            if std::mem::replace(&mut seen[i], true) {
+                continue;
+            }
+            for d in [
+                Direction::Up,
+                Direction::Down,
+                Direction::Left,
+                Direction::Right,
+            ] {
+                todo.extend(nearest(b, i, d));
+            }
+        }
+        assert!(seen.iter().all(|&s| s), "{b:?}");
     }
 
     #[test]
