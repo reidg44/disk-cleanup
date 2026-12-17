@@ -17,6 +17,17 @@ pub(crate) struct Measurement {
 /// Bytes per block in `st_blocks`, which POSIX fixes at 512.
 const BLOCK_BYTES: u64 = 512;
 
+/// The reclaimable size of one file from its (not followed) metadata: its
+/// disk blocks, or nothing when another hardlink to it lives on, since
+/// trashing this one frees none of its blocks.
+pub(crate) fn of_file(meta: &fs::Metadata) -> u64 {
+    if meta.nlink() > 1 {
+        0
+    } else {
+        meta.blocks() * BLOCK_BYTES
+    }
+}
+
 /// A hardlinked file met during the walk: links seen so far, of how many.
 struct LinkedFile {
     seen: u64,

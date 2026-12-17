@@ -1,12 +1,15 @@
-//! The scan: a read-only walk of the scan root that finds build artifacts.
-//! Tool caches are found at known locations instead: see `tool_cache`.
+//! The scan: a read-only walk of the scan root that finds build artifacts and
+//! large files. Tool caches are found at known locations instead (see
+//! `tool_cache`), and unopened downloads in `~/Downloads` (see `large_file`).
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::exclude::Excludes;
+use crate::large_file;
 use crate::reclaimable;
 
 /// One of the categories of clutter. The picker shows groups in this order.
@@ -18,6 +21,9 @@ pub enum ClutterKind {
     /// A download or build cache kept by a developer tool, shared across
     /// projects.
     ToolCache,
+    /// A very big user file, or a sizeable download left unopened. It is
+    /// irreplaceable, so it comes last and is never pre-ticked.
+    LargeFile,
 }
 
 impl ClutterKind {
@@ -27,6 +33,17 @@ impl ClutterKind {
         match self {
             Self::BuildArtifact => "build artifact",
             Self::ToolCache => "tool cache",
+            Self::LargeFile => "large file",
+        }
+    }
+
+    /// Whether tools can recreate this clutter kind on demand. Only
+    /// rebuildable clutter is ever pre-ticked, or ticked by "all".
+    #[must_use]
+    pub fn is_rebuildable(self) -> bool {
+        match self {
+            Self::BuildArtifact | Self::ToolCache => true,
+            Self::LargeFile => false,
         }
     }
 
@@ -36,6 +53,7 @@ impl ClutterKind {
         match self {
             Self::BuildArtifact => "Build artifacts",
             Self::ToolCache => "Tool caches",
+            Self::LargeFile => "Large files, not rebuildable",
         }
     }
 }
@@ -67,18 +85,25 @@ pub struct ScanReport {
 }
 
 impl ScanReport {
-    /// Drops build artifacts inside any of `folders` (tool caches), so no
-    /// space is counted twice and nothing inside an in-use cache is picked.
-    pub fn drop_build_artifacts_inside(&mut self, folders: &[PathBuf]) {
+    /// Drops build artifacts and large files inside any of `folders` (tool
+    /// caches), so no space is counted twice and nothing inside an in-use
+    /// cache is picked.
+    pub fn drop_inside_tool_caches(&mut self, folders: &[PathBuf]) {
         self.candidates.retain(|c| {
-            c.clutter_kind != ClutterKind::BuildArtifact
+            c.clutter_kind == ClutterKind::ToolCache
                 || !folders.iter().any(|f| c.path.starts_with(f))
         });
     }
 
     /// Adds `other`'s candidates and unreadable count, keeping largest first.
+    /// A candidate whose path is already listed (a file that is both large
+    /// and an unopened download) is listed once.
     pub fn merge(&mut self, other: Self) {
-        self.candidates.extend(other.candidates);
+        for candidate in other.candidates {
+            if !self.candidates.iter().any(|c| c.path == candidate.path) {
+                self.candidates.push(candidate);
+            }
+        }
         self.unreadable += other.unreadable;
         sort_largest_first(&mut self.candidates);
     }
@@ -130,11 +155,17 @@ pub(crate) fn is_build_artifact(dir: &Path) -> bool {
 }
 
 /// Scans every root in `scan_roots` and merges the results, largest first.
+/// With `large_file_min`, files of at least that reclaimable size are large
+/// files.
 ///
 /// A root that sits inside another root is skipped, so no candidate is listed
 /// twice. Roots should be canonical paths.
 #[must_use]
-pub fn scan_all(scan_roots: &[PathBuf], excludes: &Excludes) -> ScanReport {
+pub fn scan_all(
+    scan_roots: &[PathBuf],
+    excludes: &Excludes,
+    large_file_min: Option<u64>,
+) -> ScanReport {
     let mut report = ScanReport::default();
     for (i, root) in scan_roots.iter().enumerate() {
         let inside_another = scan_roots
@@ -144,7 +175,7 @@ pub fn scan_all(scan_roots: &[PathBuf], excludes: &Excludes) -> ScanReport {
         if inside_another {
             continue;
         }
-        let found = scan(root, excludes);
+        let found = walk(root, excludes, large_file_min);
         report.candidates.extend(found.candidates);
         report.unreadable += found.unreadable;
     }
@@ -159,38 +190,83 @@ pub fn scan_all(scan_roots: &[PathBuf], excludes: &Excludes) -> ScanReport {
 /// listed twice. Changes nothing on disk.
 #[must_use]
 pub fn scan(scan_root: &Path, excludes: &Excludes) -> ScanReport {
+    walk(scan_root, excludes, None)
+}
+
+/// [`scan`], plus files of at least `large_file_min` reclaimable size as
+/// large files. A file inside a build artifact is never a large file.
+fn walk(scan_root: &Path, excludes: &Excludes, large_file_min: Option<u64>) -> ScanReport {
+    walk_tree(scan_root, excludes, |found, report| match found {
+        Found::BuildArtifact(path) => {
+            let measured = reclaimable::measure(&path);
+            report.unreadable += measured.unreadable;
+            report.candidates.push(Candidate {
+                clutter_kind: ClutterKind::BuildArtifact,
+                path,
+                reclaimable_size: measured.reclaimable_size,
+                owners: Vec::new(),
+                in_use: false,
+            });
+        }
+        Found::File(entry) => {
+            if let Some(min) = large_file_min
+                && let Some(candidate) = large_file::large_file(entry, min)
+            {
+                report.candidates.push(candidate);
+            }
+        }
+    })
+}
+
+/// What [`walk_tree`] hands its visitor.
+pub(crate) enum Found<'a> {
+    /// A build artifact folder. The walk doesn't enter it.
+    BuildArtifact(PathBuf),
+    /// A regular file (never a symlink) outside every exclude.
+    File(&'a fs::DirEntry),
+}
+
+/// Walks `root` and hands each build artifact and regular file to `visit`,
+/// which fills the report. Returns the report, largest first.
+///
+/// Never follows symlinks, never enters an exclude or a build artifact, and
+/// changes nothing on disk. A missing `root` finds nothing; any other folder
+/// that can't be read counts as unreadable.
+pub(crate) fn walk_tree(
+    root: &Path,
+    excludes: &Excludes,
+    mut visit: impl FnMut(Found<'_>, &mut ScanReport),
+) -> ScanReport {
     let mut report = ScanReport::default();
-    if excludes.covers(scan_root) {
+    if excludes.covers(root) {
         return report;
     }
-    let mut stack = vec![scan_root.to_path_buf()];
+    let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            report.unreadable += 1;
-            continue;
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if dir == root && e.kind() == io::ErrorKind::NotFound => break,
+            Err(_) => {
+                report.unreadable += 1;
+                continue;
+            }
         };
         for entry in entries.flatten() {
             // DirEntry::file_type does not follow symlinks.
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            if !file_type.is_dir() {
+            if !file_type.is_file() && !file_type.is_dir() {
                 continue;
             }
             let path = entry.path();
             if excludes.contains(&path) {
                 continue;
             }
-            if is_build_artifact(&path) {
-                let measured = reclaimable::measure(&path);
-                report.unreadable += measured.unreadable;
-                report.candidates.push(Candidate {
-                    clutter_kind: ClutterKind::BuildArtifact,
-                    path,
-                    reclaimable_size: measured.reclaimable_size,
-                    owners: Vec::new(),
-                    in_use: false,
-                });
+            if file_type.is_file() {
+                visit(Found::File(&entry), &mut report);
+            } else if is_build_artifact(&path) {
+                visit(Found::BuildArtifact(path), &mut report);
             } else {
                 stack.push(path);
             }

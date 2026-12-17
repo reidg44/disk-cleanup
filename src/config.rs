@@ -9,10 +9,21 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
+use crate::large_file::{
+    DEFAULT_LARGE_FILE_MIN, DEFAULT_STALE_DOWNLOAD_DAYS, DEFAULT_STALE_DOWNLOAD_MIN,
+};
 use crate::tool_cache::ToolCache;
 
 /// Every key the config file accepts. Later slices add theirs here.
-const KNOWN_KEYS: &[&str] = &["roots", "excludes", "dormant_days", "tool_caches"];
+const KNOWN_KEYS: &[&str] = &[
+    "roots",
+    "excludes",
+    "dormant_days",
+    "tool_caches",
+    "large_file_min",
+    "stale_download_min",
+    "stale_download_days",
+];
 
 /// Days without changes before a project counts as dormant, by default.
 pub const DEFAULT_DORMANT_DAYS: u64 = 30;
@@ -29,6 +40,14 @@ pub struct Config {
     pub dormant_days: u64,
     /// Tool caches added on top of the built-in ones (the `tool_caches` key).
     pub tool_caches: Vec<ToolCache>,
+    /// Reclaimable size in bytes from which a file under a scan root is a
+    /// large file.
+    pub large_file_min: u64,
+    /// Reclaimable size in bytes from which an unopened file in `~/Downloads`
+    /// is a large file.
+    pub stale_download_min: u64,
+    /// Days a file in `~/Downloads` must go unopened and unchanged.
+    pub stale_download_days: u64,
 }
 
 impl Default for Config {
@@ -38,6 +57,9 @@ impl Default for Config {
             excludes: Vec::new(),
             dormant_days: DEFAULT_DORMANT_DAYS,
             tool_caches: Vec::new(),
+            large_file_min: DEFAULT_LARGE_FILE_MIN,
+            stale_download_min: DEFAULT_STALE_DOWNLOAD_MIN,
+            stale_download_days: DEFAULT_STALE_DOWNLOAD_DAYS,
         }
     }
 }
@@ -143,11 +165,22 @@ impl Config {
             .map(|v| tool_cache_list(v, home))
             .transpose()?
             .unwrap_or_default();
+        let size = |key: &str, default| table.get(key).map_or(Ok(default), |v| byte_size(key, v));
+        let large_file_min = size("large_file_min", DEFAULT_LARGE_FILE_MIN)?;
+        let stale_download_min = size("stale_download_min", DEFAULT_STALE_DOWNLOAD_MIN)?;
+        let stale_download_days = table
+            .get("stale_download_days")
+            .map(|v| positive_integer("stale_download_days", v))
+            .transpose()?
+            .unwrap_or(DEFAULT_STALE_DOWNLOAD_DAYS);
         Ok(Self {
             scan_roots,
             excludes,
             dormant_days,
             tool_caches,
+            large_file_min,
+            stale_download_min,
+            stale_download_days,
         })
     }
 }
@@ -160,6 +193,42 @@ fn positive_integer(key: &str, value: &Value) -> Result<u64, String> {
             "`{key}` must be a whole number of at least 1, like {key} = 30"
         )),
     }
+}
+
+/// Reads a size of at least 1 byte: a whole number of bytes, or a string of
+/// a whole number and a decimal unit (`"500 MB"`, `"1GB"`).
+fn byte_size(key: &str, value: &Value) -> Result<u64, String> {
+    let bad = || {
+        format!(
+            "`{key}` must be a size of at least 1 byte, like {key} = \"500 MB\" or {key} = 500000000"
+        )
+    };
+    let bytes = match value {
+        Value::Integer(n) => u64::try_from(*n).map_err(|_| bad())?,
+        Value::String(text) => parse_size(text).ok_or_else(bad)?,
+        _ => return Err(bad()),
+    };
+    if bytes == 0 { Err(bad()) } else { Ok(bytes) }
+}
+
+/// Parses `"<whole number> [unit]"`; units are B, kB, MB, GB, TB (decimal,
+/// any case).
+fn parse_size(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (digits, unit) = text.split_at(split);
+    let number: u64 = digits.parse().ok()?;
+    let scale: u64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "kb" => 1_000,
+        "mb" => 1_000_000,
+        "gb" => 1_000_000_000,
+        "tb" => 1_000_000_000_000,
+        _ => return None,
+    };
+    number.checked_mul(scale)
 }
 
 /// Reads `tool_caches`: a list of `{ path = "...", owner = "..." }` tables.
@@ -337,6 +406,52 @@ mod tests {
     }
 
     #[test]
+    fn large_file_keys_default_and_take_sizes() {
+        let config = parse("").unwrap();
+        assert_eq!(config.large_file_min, 1_000_000_000);
+        assert_eq!(config.stale_download_min, 100_000_000);
+        assert_eq!(config.stale_download_days, 90);
+        let config =
+            parse("large_file_min = \"2 GB\"\nstale_download_min = 5000\nstale_download_days = 7")
+                .unwrap();
+        assert_eq!(config.large_file_min, 2_000_000_000);
+        assert_eq!(config.stale_download_min, 5_000);
+        assert_eq!(config.stale_download_days, 7);
+        for (text, bytes) in [
+            ("500mb", 500_000_000),
+            ("1 kB", 1_000),
+            ("42", 42),
+            ("3 TB", 3_000_000_000_000),
+        ] {
+            assert_eq!(parse_size(text), Some(bytes), "{text}");
+        }
+    }
+
+    #[test]
+    fn bad_sizes_name_the_key() {
+        for bad in [
+            "large_file_min = 0",
+            "large_file_min = -1",
+            "large_file_min = \"1.5 GB\"",
+            "large_file_min = \"1 GiB\"",
+            "large_file_min = \"GB\"",
+            "large_file_min = true",
+            "large_file_min = \"99999999999 TB\"",
+        ] {
+            let err = parse(bad).unwrap_err();
+            assert!(
+                err.contains("`large_file_min` must be a size"),
+                "{bad}: {err}"
+            );
+        }
+        let err = parse("stale_download_days = 0").unwrap_err();
+        assert!(
+            err.contains("`stale_download_days` must be a whole number"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn empty_roots_are_refused() {
         assert!(parse("roots = []").unwrap_err().contains("at least one"));
     }
@@ -346,7 +461,7 @@ mod tests {
         let err = parse("dormant = 3").unwrap_err();
         assert!(
             err.contains("`dormant`")
-                && err.contains("`roots`, `excludes`, `dormant_days`, `tool_caches`"),
+                && err.contains("`roots`, `excludes`, `dormant_days`, `tool_caches`, `large_file_min`, `stale_download_min`, `stale_download_days`"),
             "{err}"
         );
     }

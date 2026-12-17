@@ -59,6 +59,20 @@ pub fn render_dry_run(plan: &TrashPlan, dormant_days: u64) -> String {
             if in_use == 1 { "its" } else { "their" }
         );
     }
+    let large = plan
+        .left_out
+        .iter()
+        .filter(|c| c.clutter_kind == ClutterKind::LargeFile)
+        .count();
+    if large > 0 {
+        let _ = writeln!(
+            out,
+            "Left out {}: {} can't be rebuilt, so only the picker trashes {}.",
+            plural(large, "large file", "large files"),
+            if large == 1 { "it" } else { "they" },
+            if large == 1 { "it" } else { "them" }
+        );
+    }
     out
 }
 

@@ -23,7 +23,8 @@ artifacts, clutter). It deletes user files, so safety comes first.
 
 ## Layout
 
-- `src/scan.rs` walks the scan roots; `src/exclude.rs` holds excludes;
+- `src/scan.rs` walks the scan roots (`walk_tree`, shared with
+  `src/large_file.rs`, which finds large files and unopened downloads); `src/exclude.rs` holds excludes;
   `src/config.rs` reads `config.toml` (add new keys to `KNOWN_KEYS`);
   `src/plan.rs` picks what `clean --trash` trashes (`src/dormant.rs` decides
   dormant projects); `src/picker.rs` is the picker's state and line-based

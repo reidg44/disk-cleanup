@@ -32,12 +32,12 @@ pub struct Picker {
 
 impl Picker {
     /// Builds the picker from a plan: its pre-tickable candidates start
-    /// ticked, the ones it left out start unticked. An in-use candidate is
-    /// never ticked.
+    /// ticked, the ones it left out start unticked. An in-use candidate, or
+    /// an irreplaceable one (a large file), never starts ticked.
     #[must_use]
     pub fn new(plan: TrashPlan) -> Self {
         let ticked = plan.to_trash.into_iter().map(|c| {
-            let tick = !c.in_use;
+            let tick = !c.in_use && c.clutter_kind.is_rebuildable();
             (c, tick)
         });
         let unticked = plan.left_out.into_iter().map(|c| (c, false));
@@ -87,9 +87,13 @@ impl Picker {
         Ok(())
     }
 
-    /// Ticks every row that isn't in use, or unticks every row.
+    /// Ticks every rebuildable row that isn't in use, or unticks every row.
+    /// Large files keep their ticks: they are ticked only by number.
     pub fn set_all(&mut self, ticked: bool) {
         for row in &mut self.rows {
+            if ticked && !row.candidate.clutter_kind.is_rebuildable() {
+                continue;
+            }
             row.ticked = ticked && !row.candidate.in_use;
         }
     }
@@ -206,7 +210,7 @@ const RESET: &str = "\x1b[0m";
 pub enum Command {
     /// Tick or untick these row numbers, each once, in order.
     Toggle(Vec<usize>),
-    /// Tick every row.
+    /// Tick every rebuildable row.
     TickAll,
     /// Untick every row.
     UntickAll,
@@ -217,7 +221,7 @@ pub enum Command {
 }
 
 /// Help shown under the checklist.
-const HELP: &str = "Type row numbers or ranges to tick or untick (1 3 5-8), a = all, n = none, Enter = continue, q (or Esc, then Enter) = quit.";
+const HELP: &str = "Type row numbers or ranges to tick or untick (1 3 5-8), a = all rebuildable, n = none, Enter = continue, q (or Esc, then Enter) = quit.";
 
 /// Reads one line typed at the picker's prompt. A picker has `rows` rows; a
 /// range is cut off at the last row, so a huge range can't run away.

@@ -33,7 +33,9 @@ _Avoid_: system cache, library cache
 
 **Large file**:
 A user file flagged because it is very big, or because it is a sizeable
-download left unopened for a long time. It can't be regenerated.
+download left unopened for a long time (an **unopened download**). It can't be
+regenerated. The config keys `stale_download_min` and `stale_download_days`
+keep the ticket's names; code says "unopened download".
 _Avoid_: big file, old file, stale file
 
 **Marker**:
@@ -89,7 +91,8 @@ _Avoid_: search path, base dir
 
 **Picker**:
 The interactive checklist where the user chooses which clutter to trash.
-Irreplaceable clutter is never pre-ticked.
+Irreplaceable clutter is never pre-ticked, and "a" (tick all) skips it: it is
+ticked only by row number.
 _Avoid_: selector, menu
 
 **Trash**:

@@ -8,6 +8,7 @@ mod config;
 mod dormant;
 mod exclude;
 mod history;
+mod large_file;
 mod owner;
 mod picker;
 mod plan;
@@ -21,6 +22,10 @@ mod xdg;
 pub use config::{Config, ConfigError, IfMissing, default_path as default_config_path};
 pub use exclude::Excludes;
 pub use history::{History, default_path as default_history_path};
+pub use large_file::{
+    DEFAULT_LARGE_FILE_MIN, DEFAULT_STALE_DOWNLOAD_DAYS, DEFAULT_STALE_DOWNLOAD_MIN,
+    find_unopened_downloads,
+};
 pub use owner::{OwnerCheck, RunningProcesses};
 pub use picker::{Picker, Refusal, Row, run_picker};
 pub use plan::{TrashOutcome, TrashPlan, plan, trash_candidates};

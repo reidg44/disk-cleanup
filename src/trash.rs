@@ -229,6 +229,18 @@ mod tests {
     }
 
     #[test]
+    fn a_single_file_moves_like_a_folder() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let trash = dir.path().join("Trash");
+        let file = dir.path().join("movie.mov");
+        fs::write(&file, b"frames").unwrap();
+        move_to_xdg_trash(&file, &trash, time()).unwrap();
+        assert!(!file.exists());
+        assert_eq!(fs::read(trash.join("files/movie.mov")).unwrap(), b"frames");
+        assert!(trash.join("info/movie.mov.trashinfo").is_file());
+    }
+
+    #[test]
     fn a_failed_move_leaves_the_candidate_and_no_trashinfo() {
         let dir = tempfile::TempDir::new().unwrap();
         let trash = dir.path().join("Trash");

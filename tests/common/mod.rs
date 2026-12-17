@@ -49,3 +49,31 @@ pub fn age_files(dir: &Path, days: u64) {
         }
     }
 }
+
+/// The time `days` days ago.
+#[allow(dead_code)] // Not every test binary needs it.
+pub fn days_ago(days: u64) -> SystemTime {
+    SystemTime::now() - Duration::from_hours(24 * days)
+}
+
+/// Sets both the last access and the last change of the file at `path` to
+/// `days` days ago.
+#[allow(dead_code)] // Not every test binary ages files.
+pub fn age_file(path: &Path, days: u64) {
+    let time = days_ago(days);
+    let times = fs::FileTimes::new().set_accessed(time).set_modified(time);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_times(times)
+        .unwrap();
+}
+
+/// Writes `text` as the default config file under `home`.
+#[allow(dead_code)] // Not every test binary writes a config.
+pub fn write_config(home: &Path, text: &str) {
+    let file = home.join(".config/disk-cleanup/config.toml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, text).unwrap();
+}

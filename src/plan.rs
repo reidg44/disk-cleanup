@@ -16,8 +16,8 @@ pub struct TrashPlan {
     /// Pre-tickable candidates, largest first: what `--trash` trashes.
     pub to_trash: Vec<Candidate>,
     /// Candidates left out because they aren't pre-tickable (build artifacts
-    /// of active projects, tool caches in use), largest first. The picker
-    /// shows them unticked.
+    /// of active projects, tool caches in use, large files), largest first.
+    /// The picker shows them unticked.
     pub left_out: Vec<Candidate>,
 }
 
@@ -32,7 +32,8 @@ impl TrashPlan {
 /// Splits a scan into what the picker would pre-tick and the rest. A build
 /// artifact is pre-tickable when its project (the folder holding it) is
 /// dormant: no file outside its build artifacts and `excludes` changed after
-/// `cutoff`. A tool cache is pre-tickable unless it is in use.
+/// `cutoff`. A tool cache is pre-tickable unless it is in use. A large file
+/// is irreplaceable, so it never is.
 #[must_use]
 pub fn plan(report: ScanReport, excludes: &Excludes, cutoff: SystemTime) -> TrashPlan {
     let mut plan = TrashPlan::default();
@@ -43,6 +44,7 @@ pub fn plan(report: ScanReport, excludes: &Excludes, cutoff: SystemTime) -> Tras
                 .parent()
                 .is_some_and(|project| is_dormant(project, excludes, cutoff)),
             ClutterKind::ToolCache => !candidate.in_use,
+            ClutterKind::LargeFile => false,
         };
         if pre_tickable {
             plan.to_trash.push(candidate);

@@ -8,9 +8,9 @@ use std::time::{Duration, SystemTime};
 use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
     Candidate, Config, Excludes, History, IfMissing, Os, Picker, RunningProcesses, ScanReport,
-    SystemTrash, default_config_path, default_history_path, find_tool_caches, known_tool_caches,
-    plan, render_dry_run, render_human, render_json, render_outcome, run_picker, scan_all,
-    trash_candidates, unreadable_note,
+    SystemTrash, default_config_path, default_history_path, find_tool_caches,
+    find_unopened_downloads, known_tool_caches, plan, render_dry_run, render_human, render_json,
+    render_outcome, run_picker, scan_all, trash_candidates, unreadable_note,
 };
 
 /// Find and reclaim disk space from caches, build artifacts, and other clutter.
@@ -146,10 +146,7 @@ fn run_clean(setup: &Setup, roots: RootArgs, mode: Mode) -> Result<ExitCode, Str
     let report = scan(setup, roots)?;
     let unreadable = report.unreadable;
     let days = setup.config.dormant_days;
-    let cutoff = SystemTime::now()
-        .checked_sub(Duration::from_hours(days.saturating_mul(24)))
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-    let plan = plan(report, &setup.excludes, cutoff);
+    let plan = plan(report, &setup.excludes, days_ago(days));
     let exit = match mode {
         Mode::Picker => pick_and_trash(setup, Picker::new(plan))?,
         Mode::Trash => trash_and_report(setup, plan.to_trash),
@@ -203,9 +200,10 @@ fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>) -> ExitCode {
     }
 }
 
-/// Scans the chosen roots for build artifacts, and the known locations (plus
-/// the config's) for tool caches. `--root` wins over the config's roots,
-/// which win over the home folder; it doesn't change where tool caches are.
+/// Scans the chosen roots for build artifacts and large files, `~/Downloads`
+/// for unopened downloads, and the known locations (plus the config's) for tool
+/// caches. `--root` wins over the config's roots, which win over the home
+/// folder; it doesn't change where tool caches or downloads are.
 fn scan(setup: &Setup, roots: RootArgs) -> Result<ScanReport, String> {
     let (scan_roots, from_config) = match (roots.scan_roots, &setup.config.scan_roots) {
         (flags, _) if !flags.is_empty() => (flags, false),
@@ -227,7 +225,16 @@ fn scan(setup: &Setup, roots: RootArgs) -> Result<ScanReport, String> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let mut report = scan_all(&scan_roots, &setup.excludes);
+    let config = &setup.config;
+    let mut report = scan_all(&scan_roots, &setup.excludes, Some(config.large_file_min));
+    let downloads = setup.home.join("Downloads");
+    let downloads = downloads.canonicalize().unwrap_or(downloads);
+    report.merge(find_unopened_downloads(
+        &downloads,
+        &setup.excludes,
+        config.stale_download_min,
+        days_ago(config.stale_download_days),
+    ));
     let mut caches = known_tool_caches(&setup.home, Os::current(), &|name| std::env::var_os(name));
     caches.extend(setup.config.tool_caches.iter().cloned());
     // Only the config's excludes apply: the built-in ones (~/Library) hold
@@ -244,9 +251,16 @@ fn scan(setup: &Setup, roots: RootArgs) -> Result<ScanReport, String> {
         .iter()
         .map(|c| c.path.clone())
         .collect();
-    report.drop_build_artifacts_inside(&cache_folders);
+    report.drop_inside_tool_caches(&cache_folders);
     report.merge(tool_caches);
     Ok(report)
+}
+
+/// The time `days` days ago (the epoch, if that's before it).
+fn days_ago(days: u64) -> SystemTime {
+    SystemTime::now()
+        .checked_sub(Duration::from_hours(days.saturating_mul(24)))
+        .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 /// The unreadable note goes on stderr, so `--json` output stays valid JSON.
