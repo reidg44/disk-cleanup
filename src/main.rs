@@ -13,7 +13,7 @@ use disk_cleanup::{
     find_unopened_downloads, hidden_note, hide_small_app_caches, home_trash_items,
     known_tool_caches, notice_marker, notice_once, offer_access, open_full_disk_access, plan,
     reads_protected, render_denied, render_dry_run, render_human, render_json, render_outcome,
-    render_restore, restore, run_picker, scan_all, trash_candidates, unreadable_note,
+    render_restore, restore, scan_all, trash_candidates, unreadable_note,
 };
 
 /// Find and reclaim disk space from caches, build artifacts, and other clutter.
@@ -244,12 +244,9 @@ fn pick_and_trash(setup: &Setup, picker: Picker) -> Result<ExitCode, String> {
         println!("No candidates found. Nothing was changed.");
         return Ok(ExitCode::SUCCESS);
     }
-    let chosen = run_picker(
-        picker,
-        &mut std::io::stdin().lock(),
-        &mut std::io::stdout().lock(),
-    )
-    .map_err(|e| e.to_string())?;
+    // The full-screen picker restores the terminal before it returns, so
+    // trashing prints its report and Finder asks as usual.
+    let chosen = disk_cleanup::tui::run(picker).map_err(|e| e.to_string())?;
     if let Some(candidates) = chosen {
         // Someone is here to answer macOS's Automation prompt, so ask
         // Finder, and "Put Back" works (ADR 0003).

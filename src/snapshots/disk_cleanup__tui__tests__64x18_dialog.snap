@@ -1,0 +1,22 @@
+---
+source: src/tui.rs
+expression: "render(&dialog, 64, 18).backend()"
+---
+" disk-cleanup clean   Ticked: 3 · 15.4 GB                       "
+"┌ Candidates ──────────────────────────────────────────────────┐"
+"│▾ Build artifacts  2/3 ticked · 14.5 GB of 15.1 GB            │"
+"│    [x]  12.4 GB  /Users/me/projects/old-game/target          │"
+"│    [x]   2.1 GB  /Users/me/projects/photo-sorter/target      │"
+"│    [ ] 6┌ Confirm ─────────────────────────────────┐s        │"
+"│▾ Tool ca│Trash 3 candidates, 15.4 GB?              │         │"
+"│    [-]  │                                          │         │"
+"│    [x] 8│  Build artifacts       2    14.5 GB      │         │"
+"│▾ App cac│  Tool caches           1   850.0 MB      │         │"
+"│    [ ]  │                                          │hes/index│"
+"└─────────│y trash   n/Esc back   [y/N]              │─────────┘"
+"┌ Details └──────────────────────────────────────────┘─────────┐"
+"│Build artifacts                                               │"
+"│2/3 ticked · 14.5 GB of 15.1 GB                               │"
+"│Space ticks or unticks the whole group (in-use rows stay untic│"
+"└──────────────────────────────────────────────────────────────┘"
+"↑↓←→ move/fold · Space tick · a n · / filter · Enter · q        "

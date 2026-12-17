@@ -21,13 +21,27 @@ disk-cleanup restore PATH...       # put back these original paths
 disk-cleanup restore --dry-run     # list what would be put back
 ```
 
-In a terminal, `clean` opens the picker: a numbered checklist grouped by
-clutter kind, with build artifacts of dormant projects and tool caches
-pre-ticked. Type row numbers or ranges (`1 3 5-8`) to tick or untick, `a` to
-tick every build artifact and tool cache, `n` for none, then Enter. App caches
-and large files are ticked only by row number. Only answering `y` to "Trash N candidates, <size>?" trashes
-anything; `q`, Esc then Enter, or Ctrl-C leave everything in place. Without
-a terminal (piped or scripted), `clean` is a dry run unless you pass `--trash`.
+In a terminal, `clean` opens the full-screen picker: candidates grouped by
+clutter kind, largest first, with build artifacts of dormant projects and
+tool caches pre-ticked. A details box at the bottom says what's under the
+cursor and why it is or isn't pre-ticked.
+
+| Key | Does |
+| --- | --- |
+| ↑ ↓ | move |
+| ← → | fold or unfold a group |
+| Space | tick or untick a row, or a whole group on its header |
+| `a` / `n` | tick every build artifact and tool cache / untick everything |
+| `/` | filter by path (Enter keeps it, Esc clears it) |
+| Enter | open the confirm dialog |
+| `q`, Esc, Ctrl-C | quit, trashing nothing |
+
+App caches and large files are never pre-ticked and `a` skips them: tick
+them one by one. In-use rows can't be ticked. In the confirm dialog ("Trash N
+candidates, <size>?") only `y` trashes; `n`, Esc or Enter go back with your
+ticks kept, and `q` or Ctrl-C quit. The picker needs a window of at least
+60x10. Without a terminal (piped or scripted), `clean` is a dry run unless
+you pass `--trash`.
 
 A dormant project is one with no file changed in 30 days. Trashing, from the
 picker or `--trash`, moves each candidate to the Trash and records it in

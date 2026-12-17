@@ -18,6 +18,10 @@ run *ARGS:
 test:
     cargo test
 
+# Review changed TUI snapshots (needs `cargo install cargo-insta`)
+snap:
+    cargo insta review
+
 # Check formatting and clippy (warnings are errors)
 lint:
     cargo fmt --check

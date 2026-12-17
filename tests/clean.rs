@@ -7,9 +7,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use disk_cleanup::tui::{Outcome, Screen};
 use disk_cleanup::{
-    Excludes, History, OwnerCheck, Picker, TrashError, Trasher, plan, render_outcome, run_picker,
-    scan, trash_candidates,
+    Excludes, History, Key, OwnerCheck, Picker, TrashError, Trasher, plan, render_outcome, scan,
+    trash_candidates,
 };
 use tempfile::TempDir;
 
@@ -301,12 +302,16 @@ fn picker_yes_trashes_the_ticked_candidates_like_trash_does() {
         &excludes(&home),
         thirty_days_ago(),
     );
-    // Row 1 is the active project's node_modules (7 kB, unticked), row 2 the
-    // dormant project's target (5 kB, ticked). Tick row 1 too, then confirm.
-    let mut screen = Vec::new();
-    let picked = run_picker(Picker::new(plan), &mut "1\n\ny\n".as_bytes(), &mut screen)
-        .unwrap()
-        .expect("yes confirms");
+    // Under the group header, row 1 is the active project's node_modules
+    // (7 kB, unticked), row 2 the dormant project's target (5 kB, ticked).
+    // Tick row 1 too, open the confirm dialog, and answer y.
+    let mut screen = Screen::new(Picker::new(plan));
+    for key in [Key::Down, Key::Space, Key::Enter] {
+        assert_eq!(screen.handle(key, false), Outcome::Continue);
+    }
+    let Outcome::Trash(picked) = screen.handle(Key::Char('y'), false) else {
+        panic!("y confirms");
+    };
     let trash = FakeTrash::new(home.join("fake-trash"));
     let history = History::new(home.join("state/history.jsonl"));
 
@@ -330,11 +335,14 @@ fn picker_no_trashes_nothing() {
         &excludes(&home),
         thirty_days_ago(),
     );
-    let mut screen = Vec::new();
-    let picked = run_picker(Picker::new(plan), &mut "\nn\n".as_bytes(), &mut screen).unwrap();
-    assert_eq!(picked, None);
-    let screen = String::from_utf8(screen).unwrap();
-    assert!(screen.contains("Trash 1 candidate, "), "{screen}");
+    let mut screen = Screen::new(Picker::new(plan));
+    // n goes back to the picker with the ticks kept; q then quits.
+    for key in [Key::Enter, Key::Char('n')] {
+        assert_eq!(screen.handle(key, false), Outcome::Continue);
+    }
+    assert!(!screen.is_confirming());
+    assert_eq!(screen.picker().ticked_count(), 1);
+    assert_eq!(screen.handle(Key::Char('q'), false), Outcome::Quit);
     assert!(home.join("old/target/a").exists());
 }
 

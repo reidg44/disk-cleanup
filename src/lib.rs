@@ -20,6 +20,7 @@ mod restore;
 mod scan;
 mod tool_cache;
 mod trash;
+pub mod tui;
 mod xdg;
 
 pub use app_cache::{
@@ -40,7 +41,6 @@ pub use permission::{
 };
 pub use picker::{
     Action, Entry, GroupStats, IN_USE_MESSAGE, Key, NOTHING_TICKED_MESSAGE, Picker, Refusal, Row,
-    run_picker,
 };
 pub use plan::{TrashOutcome, TrashPlan, plan, trash_candidates};
 pub use report::{

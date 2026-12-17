@@ -3,13 +3,13 @@
 ## Resume here
 
 v1 (#1) is done, and so are #12 (Linux app-cache owner map) and #21 (the
-picker's key-driven state model). Next ticket: #22 (TUI: full-screen picker
-in clean). The full-screen TUI picker is
-planned in the wayfinder map #15, and every decision on it is made: ratatui +
-crossterm (#16), scope and keys (#17), layout A+ (#18; prototype on
-branch `prototype/18-tui-layout`, never merged), testing (#19) and the
-confirm step (#20). Build tickets: #21 (state model), #22 (full-screen
-picker, blocked by #21), #23 (Ctrl-C while trashing).
+picker's key-driven state model). `clean` now opens the full-screen picker
+(#22, `src/tui.rs`). #22 stays open until Reid's hand check in Terminal.app
+and iTerm (the list is on the ticket). Next ticket: #23 (Ctrl-C while
+trashing). The TUI was planned in the wayfinder map #15: ratatui (#16),
+scope and keys (#17), layout A+ (#18; prototype on branch
+`prototype/18-tui-layout`, never merged), testing (#19) and the confirm
+step (#20).
 
 ## Where things stand
 
@@ -28,13 +28,15 @@ picker, blocked by #21), #23 (Ctrl-C while trashing).
   don't match their app (`mozilla` → `firefox`, `thunderbird`). App caches skip
   every tool cache location, and folders that can't be read are skipped and
   counted (tool caches too, in the shared `find_caches`).
-- `disk-cleanup clean` in a terminal opens the picker (`src/picker.rs`),
-  a line-based numbered checklist grouped by clutter kind. In-use rows are
-  greyed out and refuse ticks. App caches and large files are never
-  pre-ticked and "a" skips them (`ClutterKind::ticked_by_all`). Without a
-  terminal, or with `--no-picker`, it's a dry run; `--trash` trashes the
-  pre-tickable set (never an app cache or large file). Both trash paths go
-  through `trash_and_report` in `src/main.rs`.
+- `disk-cleanup clean` in a terminal opens the full-screen picker
+  (`src/tui.rs` on top of `Picker` in `src/picker.rs`): groups by clutter
+  kind, a Details box, and a confirm dialog where only `y` trashes. In-use
+  rows can't be ticked. App caches and large files are never pre-ticked and
+  "a" skips them (`ClutterKind::ticked_by_all`). Without a terminal, or with
+  `--no-picker`, it's a dry run; `--trash` trashes the pre-tickable set
+  (never an app cache or large file). Both trash paths go through
+  `trash_and_report` in `src/main.rs`, after the picker has restored the
+  terminal.
 - macOS permission (`src/permission.rs`): before a scan first reaches
   Desktop, Documents, or Downloads in a terminal, one notice line on stderr
   (marker `permission-notice-shown` in the state folder; piped runs print it
@@ -65,12 +67,17 @@ picker, blocked by #21), #23 (Ctrl-C while trashing).
 - `clean` shares `scan()` and `ask_for_access` (`src/main.rs`): it lists
   denied folders in every mode, and only picker mode offers Full Disk Access
   and a rescan, whose report then feeds the picker.
-- The picker is line-based, not raw mode: Esc works only as Esc then Enter.
 - The full-screen picker's state lives in `Picker` (`src/picker.rs`):
   `handle(Key) -> Action`, read through `visible()` (`Entry::Header`/`Row`),
   `cursor()`, `message()`, `filter()`, `is_collapsed()` and `group_stats()`.
-  #22 maps crossterm events to `Key` (`Backspace` included) and renders that.
-  Space on a group header toggles only the rows the filter shows.
+  `src/tui.rs` maps crossterm events to `Key` and draws that. Space on a
+  group header toggles only the rows the filter shows.
+- The Details box has no "last used" date and there is no separate color
+  for unopened downloads (#18 asked for both): `Candidate` carries no
+  last-used time, and unopened downloads are `LargeFile`s.
+- To drive the picker without Terminal.app, run it in a pty (Python
+  `os.openpty`, `TIOCSWINSZ` plus `SIGWINCH` to resize) and run `stty -a`
+  after it in the same shell to see echo and icanon restored.
 - A terminal gets Full Disk Access only after it is quit and reopened, so the
   in-process rescan rarely helps after granting FDA.
 - Driving the CLI under `script` with piped input: keep stdin open

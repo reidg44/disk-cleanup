@@ -1,0 +1,22 @@
+---
+source: src/tui.rs
+expression: "render(&header, 64, 18).backend()"
+---
+" disk-cleanup clean   Ticked: 3 · 15.4 GB                       "
+"┌ Candidates ──────────────────────────────────────────────────┐"
+"│    [x]  12.4 GB  /Users/me/projects/old-game/target          │"
+"│    [x]   2.1 GB  /Users/me/projects/photo-sorter/target      │"
+"│    [ ] 640.0 MB  /Users/me/projects/site/node_modules        │"
+"│▾ Tool caches  1/2 ticked · 850.0 MB of 4.1 GB                │"
+"│    [-]   3.2 GB  /Users/me/.cargo/registry  in use           │"
+"│    [x] 850.0 MB  /Users/me/Library/Caches/pip                │"
+"│▾ App caches  0/1 ticked · 0 B of 1.3 GB                      │"
+"│    [ ]   1.3 GB  …s/JetBrains/IntelliJIdea2025.3/caches/index│"
+"│▾ Large files  0/1 ticked · 0 B of 6.0 GB                     │"
+"└──────────────────────────────────────────────────────────────┘"
+"┌ Details ─────────────────────────────────────────────────────┐"
+"│Large files                                                   │"
+"│0/1 ticked · 0 B of 6.0 GB                                    │"
+"│Space ticks or unticks the whole group (in-use rows stay untic│"
+"└──────────────────────────────────────────────────────────────┘"
+"↑↓←→ move/fold · Space tick · a n · / filter · Enter · q        "

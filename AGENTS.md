@@ -27,8 +27,10 @@ artifacts, clutter). It deletes user files, so safety comes first.
   `src/large_file.rs`, which finds large files and unopened downloads); `src/exclude.rs` holds excludes;
   `src/config.rs` reads `config.toml` (add new keys to `KNOWN_KEYS`);
   `src/plan.rs` picks what `clean --trash` trashes (`src/dormant.rs` decides
-  dormant projects); `src/picker.rs` is the picker's state and line-based
-  prompt (no terminal needed, so it is unit-tested); `src/tool_cache.rs`
+  dormant projects); `src/picker.rs` is the picker's state, driven by
+  keys (`Picker::handle`, no terminal needed, so it is unit-tested);
+  `src/tui.rs` is the full-screen picker on top of it (ratatui: key
+  mapping, confirm dialog, drawing, event loop); `src/tool_cache.rs`
   finds tool caches at known locations and holds the shared cache finder
   (`CacheLocation`, `find_caches`); `src/app_cache.rs` lists app caches, one
   per folder in the OS cache location, and hides ones under `app_cache_min`; `src/owner.rs` decides whether
@@ -53,6 +55,11 @@ artifacts, clutter). It deletes user files, so safety comes first.
 - Use the terms in `GLOSSARY.md` (candidate, clutter kind, reclaimable size…)
   in code, tests, and tickets.
 - Tests that touch the filesystem must use a temp dir, never real user paths.
+- The full-screen picker is tested without a terminal: `Picker`/`Screen`
+  unit tests, plus `TestBackend` renders with insta snapshots in
+  `src/snapshots/`. A changed screen fails `just test`; review it with
+  `just snap` (needs `cargo install cargo-insta`). The event loop
+  (`tui::run`) needs a real terminal and no test reaches it.
 - Never call `clean --trash` against the real Trash in tests: use a fake
   `Trasher` (see `tests/clean.rs`). `no_source_file_deletes_permanently`
   fails the build on any `remove_*` call in `src/`.

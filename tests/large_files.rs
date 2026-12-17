@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::cell::RefCell;
 
 use disk_cleanup::{
-    Candidate, ClutterKind, Excludes, History, OwnerCheck, Picker, ScanReport, TrashError,
+    Candidate, ClutterKind, Entry, Excludes, History, OwnerCheck, Picker, ScanReport, TrashError,
     TrashPlan, Trasher, find_unopened_downloads, plan, render_dry_run, scan_all, trash_candidates,
 };
 use tempfile::TempDir;
@@ -213,15 +213,28 @@ fn the_picker_shows_large_files_last_in_a_not_rebuildable_section() {
         ],
         left_out: vec![candidate(ClutterKind::LargeFile, "/iso.iso", 2_000_000)],
     });
-    let text = picker.render();
     assert_eq!(
-        text,
-        "Build artifacts (1, 5.0 kB)\n\
-         \x20 [x] 1     5.0 kB  /old/target\n\
-         Large files, not rebuildable (2, 11.0 MB)\n\
-         \x20 [ ] 2     9.0 MB  /movie.mov\n\
-         \x20 [ ] 3     2.0 MB  /iso.iso\n\
-         Ticked: 1 of 3 candidates, 5.0 kB\n"
+        picker.visible(),
+        vec![
+            Entry::Header(ClutterKind::BuildArtifact),
+            Entry::Row(0),
+            Entry::Header(ClutterKind::LargeFile),
+            Entry::Row(1),
+            Entry::Row(2),
+        ]
+    );
+    let rows: Vec<(&str, bool)> = picker
+        .rows()
+        .iter()
+        .map(|r| (r.candidate.path.to_str().unwrap(), r.ticked))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("/old/target", true),
+            ("/movie.mov", false),
+            ("/iso.iso", false)
+        ]
     );
     // "a" ticks every rebuildable row; a large file is ticked by its number.
     picker.set_all(true);
