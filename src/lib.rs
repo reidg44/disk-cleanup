@@ -9,6 +9,7 @@ mod config;
 mod dormant;
 mod exclude;
 mod history;
+mod interrupt;
 mod large_file;
 mod owner;
 mod permission;
@@ -30,6 +31,7 @@ pub use app_cache::{
 pub use config::{Config, ConfigError, IfMissing, default_path as default_config_path};
 pub use exclude::Excludes;
 pub use history::{History, HistoryEntry, default_path as default_history_path};
+pub use interrupt::StopOnCtrlC;
 pub use large_file::{
     DEFAULT_LARGE_FILE_MIN, DEFAULT_STALE_DOWNLOAD_DAYS, DEFAULT_STALE_DOWNLOAD_MIN,
     find_unopened_downloads,

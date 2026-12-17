@@ -37,7 +37,9 @@ artifacts, clutter). It deletes user files, so safety comes first.
   their owner is running (`ps`, plus `lsappinfo` on macOS for app names and
   bundle ids; `OwnerCheck`, faked in tests); `src/trash.rs` is
   the only code that moves anything
-  (ADR 0003); `src/history.rs` writes and reads `history.jsonl`;
+  (ADR 0003); `src/interrupt.rs` turns Ctrl-C while trashing into a stop
+  flag (`StopOnCtrlC`) that `trash_candidates` checks before each candidate;
+  `src/history.rs` writes and reads `history.jsonl`;
   `src/restore.rs` moves trashed candidates back (`restore`), by rename only;
   `src/permission.rs` is the macOS permission notice, the denied-folder
   list, and the Full Disk Access offer (line-based, unit-tested);

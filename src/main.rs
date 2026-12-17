@@ -3,13 +3,14 @@
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
 use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
     Candidate, Config, Excludes, History, IfMissing, Os, PERMISSION_NOTICE, Picker,
-    RunningProcesses, ScanReport, SystemTrash, TrashMethod, Which, app_cache_root, app_caches_in,
-    default_config_path, default_history_path, find_app_caches, find_tool_caches,
+    RunningProcesses, ScanReport, StopOnCtrlC, SystemTrash, TrashMethod, Which, app_cache_root,
+    app_caches_in, default_config_path, default_history_path, find_app_caches, find_tool_caches,
     find_unopened_downloads, hidden_note, hide_small_app_caches, home_trash_items,
     known_tool_caches, notice_marker, notice_once, offer_access, open_full_disk_access, plan,
     reads_protected, render_denied, render_dry_run, render_human, render_json, render_outcome,
@@ -259,13 +260,21 @@ fn pick_and_trash(setup: &Setup, picker: Picker) -> Result<ExitCode, String> {
 
 /// Moves `candidates` to the Trash, records them in the history, and prints
 /// the outcome. The one trashing path for both the picker and `--trash`.
+/// Ctrl-C stops it after the candidate in progress, with a non-zero exit.
 fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>, method: TrashMethod) -> ExitCode {
     let data_home = std::env::var_os("XDG_DATA_HOME");
     let trasher = SystemTrash::new(&setup.home, data_home.as_deref(), method);
     let history = history(setup);
     // A fresh look at the processes: an owner may have started since the scan.
     let owners = RunningProcesses::snapshot();
-    let outcome = trash_candidates(candidates, &trasher, &history, &owners);
+    // Ctrl-C from here on finishes the candidate in progress, then stops.
+    let ctrl_c = StopOnCtrlC::install()
+        .inspect_err(|e| eprintln!("Ctrl-C will stop at once, mid-candidate ({e})."))
+        .ok();
+    let never = AtomicBool::new(false);
+    let stop = ctrl_c.as_ref().map_or(&never, StopOnCtrlC::flag);
+    let outcome = trash_candidates(candidates, &trasher, &history, &owners, stop);
+    drop(ctrl_c);
     print!("{}", render_outcome(&outcome));
     if let Some(why) = trasher.finder_refused() {
         eprintln!(
@@ -275,7 +284,7 @@ fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>, method: TrashMeth
     if !outcome.trashed.is_empty() {
         println!("Changed your mind? `disk-cleanup restore` puts them back.");
     }
-    if outcome.had_errors() {
+    if outcome.had_errors() || outcome.stopped {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

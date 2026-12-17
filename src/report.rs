@@ -92,8 +92,9 @@ pub fn render_dry_run(plan: &TrashPlan, dormant_days: u64) -> String {
     out
 }
 
-/// A `clean --trash` run: one row per candidate trashed, skipped, or failed,
-/// then the summary, ending with "Empty the Trash to free <size>".
+/// A `clean --trash` run: one row per candidate trashed, skipped, failed, or
+/// not reached because Ctrl-C stopped the run, then the summary, ending with
+/// "Empty the Trash to free <size>".
 #[must_use]
 pub fn render_outcome(outcome: &TrashOutcome) -> String {
     let mut out = String::new();
@@ -118,6 +119,16 @@ pub fn render_outcome(outcome: &TrashOutcome) -> String {
             out,
             "Trashed {} but couldn't record it in the history: {why}",
             c.path.display()
+        );
+    }
+    for c in &outcome.not_reached {
+        let _ = writeln!(out, "Not trashed (stopped by Ctrl-C): {}", c.path.display());
+    }
+    if outcome.stopped {
+        let _ = writeln!(
+            out,
+            "Stopped by Ctrl-C: {} not reached.",
+            candidates(outcome.not_reached.len())
         );
     }
     if outcome.trashed.is_empty() {

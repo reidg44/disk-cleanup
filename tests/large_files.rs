@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use std::cell::RefCell;
 
@@ -396,6 +397,7 @@ fn trash_without_the_picker_never_trashes_a_large_file() {
         &trash,
         &history,
         &NoOwnerRunning,
+        &AtomicBool::new(false),
     );
 
     assert_eq!(*trash.0.borrow(), vec![home.join("old/target")]);

@@ -2,13 +2,9 @@
 
 ## Resume here
 
-v1 (#1) is done, and so are #12 (Linux app-cache owner map) and #21 (the
-picker's key-driven state model) and #22 (`clean` opens the full-screen
-picker, `src/tui.rs`; hand-checked in Terminal.app and iTerm). Next ticket:
-#23 (Ctrl-C while trashing). The TUI was planned in the wayfinder map #15: ratatui (#16),
-scope and keys (#17), layout A+ (#18; prototype on branch
-`prototype/18-tui-layout`, never merged), testing (#19) and the confirm
-step (#20).
+No ready ticket is left: v1 (#1) and the full-screen picker (map #15,
+tickets #16-#23) are done. Next: groom the backlog or file new work, with
+`backlog-grooming`, `generate-ideas`, or `new-ticket`.
 
 ## Where things stand
 
@@ -35,7 +31,8 @@ step (#20).
   `--no-picker`, it's a dry run; `--trash` trashes the pre-tickable set
   (never an app cache or large file). Both trash paths go through
   `trash_and_report` in `src/main.rs`, after the picker has restored the
-  terminal.
+  terminal. Ctrl-C while trashing finishes the candidate in progress, lists
+  the rest as not reached, and exits non-zero (`src/interrupt.rs`).
 - macOS permission (`src/permission.rs`): before a scan first reaches
   Desktop, Documents, or Downloads in a terminal, one notice line on stderr
   (marker `permission-notice-shown` in the state folder; piped runs print it
@@ -82,9 +79,12 @@ step (#20).
 - Driving the CLI under `script` with piped input: keep stdin open
   (`(printf 'y\n'; sleep 30) | script ...`) or `script` closes the pty and
   kills a slow step such as the rescan.
+- Finder trashing runs `osascript` in its own process group, so a
+  terminal Ctrl-C can't kill it mid-move. Ctrl-C through the picker's Finder
+  path wasn't hand-checked; `clean --trash` (NSFileManager) was.
 - A scan of `~/projects` plus `~/Downloads` takes about 25 s in a debug
   build; app caches add about 10 s.
 
 ## Suggested skills
 
-`next-ticket`, `tdd`.
+`backlog-grooming`, `generate-ideas`, `new-ticket`.

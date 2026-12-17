@@ -126,6 +126,7 @@ impl Trasher for SystemTrash {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    use std::os::unix::process::CommandExt as _;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
@@ -160,8 +161,11 @@ mod macos {
              ((delete (POSIX file \"{}\" as alias)) as alias)",
             applescript_escape(text)
         );
+        // Its own process group, so Ctrl-C in the terminal doesn't kill it
+        // mid-move: Finder could finish the move with no history line.
         let output = Command::new("/usr/bin/osascript")
             .args(["-e", &script])
+            .process_group(0)
             .output()
             .map_err(|e| e.to_string())?;
         if !output.status.success() {

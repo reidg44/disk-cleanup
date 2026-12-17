@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
 use disk_cleanup::{
@@ -147,6 +148,7 @@ fn in_use_candidates_are_never_trashed() {
         &trash,
         &history,
         &Running(vec!["cargo"]),
+        &AtomicBool::new(false),
     );
 
     assert!(trash.asked.borrow().is_empty(), "nothing reached the Trash");
@@ -169,7 +171,13 @@ fn free_tool_caches_are_trashed_and_recorded() {
     let candidates = find(&home, vec![]).candidates;
     let trash = RecordingTrash::default();
     let history = History::new(home.join("state/history.jsonl"));
-    let outcome = trash_candidates(candidates, &trash, &history, &Running(vec![]));
+    let outcome = trash_candidates(
+        candidates,
+        &trash,
+        &history,
+        &Running(vec![]),
+        &AtomicBool::new(false),
+    );
     assert_eq!(outcome.trashed.len(), 2);
     let text = fs::read_to_string(history.file()).unwrap();
     assert!(text.contains("\"clutter_kind\":\"tool_cache\""), "{text}");

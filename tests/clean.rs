@@ -5,12 +5,13 @@
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use disk_cleanup::tui::{Outcome, Screen};
 use disk_cleanup::{
-    Excludes, History, Key, OwnerCheck, Picker, TrashError, Trasher, plan, render_outcome, scan,
-    trash_candidates,
+    Excludes, History, Key, OwnerCheck, Picker, TrashError, Trasher, Which, plan, render_outcome,
+    restore, scan, trash_candidates,
 };
 use tempfile::TempDir;
 
@@ -85,6 +86,11 @@ fn thirty_days_ago() -> SystemTime {
     SystemTime::now() - Duration::from_hours(24 * 30)
 }
 
+/// A stop flag no Ctrl-C ever raises.
+fn never() -> AtomicBool {
+    AtomicBool::new(false)
+}
+
 #[test]
 fn only_build_artifacts_of_dormant_projects_are_picked() {
     let (_dir, home) = sample_home();
@@ -110,7 +116,7 @@ fn trashing_moves_candidates_and_records_history() {
     let trash = FakeTrash::new(home.join("fake-trash"));
     let history = History::new(home.join("state/history.jsonl"));
 
-    let outcome = trash_candidates(plan.to_trash, &trash, &history, &NoOwnerRunning);
+    let outcome = trash_candidates(plan.to_trash, &trash, &history, &NoOwnerRunning, &never());
 
     assert_eq!(outcome.trashed.len(), 1);
     assert!(!home.join("old/target").exists());
@@ -243,7 +249,7 @@ fn a_failure_or_other_disk_skips_that_candidate_only() {
     trash.broken.push(home.join("b/target"));
     let history = History::new(home.join("state/history.jsonl"));
 
-    let outcome = trash_candidates(plan.to_trash, &trash, &history, &NoOwnerRunning);
+    let outcome = trash_candidates(plan.to_trash, &trash, &history, &NoOwnerRunning, &never());
 
     assert_eq!(trash.asked.borrow().len(), 3, "every candidate was tried");
     assert_eq!(outcome.trashed.len(), 1);
@@ -265,6 +271,87 @@ fn a_failure_or_other_disk_skips_that_candidate_only() {
     );
 }
 
+/// A [`FakeTrash`] that raises the stop flag, as Ctrl-C would, while it
+/// trashes its first candidate.
+struct CtrlCDuringFirst<'a> {
+    inner: FakeTrash,
+    stop: &'a AtomicBool,
+}
+
+impl Trasher for CtrlCDuringFirst<'_> {
+    fn trash(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
+        // Twice: a second Ctrl-C while stopping changes nothing.
+        self.stop.store(true, Ordering::SeqCst);
+        self.stop.store(true, Ordering::SeqCst);
+        self.inner.trash(path)
+    }
+}
+
+#[test]
+fn ctrl_c_finishes_the_current_candidate_then_stops() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    for name in ["a", "b", "c"] {
+        write_file(&home.join(name).join("Cargo.toml"), 10);
+        write_file(&home.join(name).join("target/x"), 10);
+    }
+    age_files(&home, 40);
+    let plan = plan(
+        scan(&home, &excludes(&home)),
+        &excludes(&home),
+        thirty_days_ago(),
+    );
+    assert_eq!(plan.to_trash.len(), 3);
+    let first = plan.to_trash[0].path.clone();
+    let stop = AtomicBool::new(false);
+    let trash = CtrlCDuringFirst {
+        inner: FakeTrash::new(dir.path().join("fake-trash")),
+        stop: &stop,
+    };
+    let history = History::new(home.join("state/history.jsonl"));
+
+    let outcome = trash_candidates(plan.to_trash, &trash, &history, &NoOwnerRunning, &stop);
+
+    assert_eq!(*trash.inner.asked.borrow(), vec![first.clone()]);
+    let trashed: Vec<&Path> = outcome.trashed.iter().map(|c| c.path.as_path()).collect();
+    assert_eq!(trashed, vec![first.as_path()]);
+    assert_eq!(outcome.not_reached.len(), 2);
+    assert!(outcome.stopped);
+    for c in &outcome.not_reached {
+        assert!(
+            c.path.join("x").is_file(),
+            "untouched: {}",
+            c.path.display()
+        );
+    }
+    assert!(!first.exists(), "the first candidate moved whole");
+    assert!(trash.inner.dir.join("0/x").is_file());
+
+    // History holds the trashed candidate only, and restore puts it back.
+    let entries = history.entries().unwrap();
+    let paths: Vec<&Path> = entries.iter().map(|e| e.path.as_path()).collect();
+    assert_eq!(paths, vec![first.as_path()]);
+    let restored = restore(&entries, &Which::LastRun, &trash.inner.dir, false);
+    assert_eq!(restored.restored.len(), 1);
+    assert!(first.join("x").is_file());
+
+    let text = render_outcome(&outcome);
+    for c in &outcome.not_reached {
+        assert!(
+            text.contains(&format!(
+                "Not trashed (stopped by Ctrl-C): {}",
+                c.path.display()
+            )),
+            "{text}"
+        );
+    }
+    assert!(
+        text.contains("Stopped by Ctrl-C: 2 candidates not reached."),
+        "{text}"
+    );
+    assert!(text.contains("Trashed 1 candidate"), "{text}");
+}
+
 #[test]
 fn summary_ends_with_empty_the_trash() {
     let (_dir, home) = sample_home();
@@ -280,6 +367,7 @@ fn summary_ends_with_empty_the_trash() {
         &trash,
         &history,
         &NoOwnerRunning,
+        &never(),
     ));
     let last = text.lines().last().unwrap();
     // "Trashed 1 candidate, <size> reclaimable. Empty the Trash to free <size>."
@@ -315,7 +403,13 @@ fn picker_yes_trashes_the_ticked_candidates_like_trash_does() {
     let trash = FakeTrash::new(home.join("fake-trash"));
     let history = History::new(home.join("state/history.jsonl"));
 
-    let text = render_outcome(&trash_candidates(picked, &trash, &history, &NoOwnerRunning));
+    let text = render_outcome(&trash_candidates(
+        picked,
+        &trash,
+        &history,
+        &NoOwnerRunning,
+        &never(),
+    ));
 
     assert!(!home.join("old/target").exists());
     assert!(!home.join("new/node_modules").exists());

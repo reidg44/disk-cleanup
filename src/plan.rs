@@ -1,6 +1,7 @@
 //! Choosing the candidates a non-interactive `clean --trash` may trash, and
 //! trashing them. Trashing happens only through a [`Trasher`] (ADR 0002).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use crate::dormant::is_dormant;
@@ -74,6 +75,12 @@ pub struct TrashOutcome {
     /// Trashed candidates whose history line couldn't be written, with the
     /// reason.
     pub history_failed: Vec<(Candidate, String)>,
+    /// Candidates never tried because Ctrl-C stopped the run first. They
+    /// are untouched.
+    pub not_reached: Vec<Candidate>,
+    /// Whether Ctrl-C stopped the run (even during its last candidate, when
+    /// nothing is left unreached).
+    pub stopped: bool,
 }
 
 impl TrashOutcome {
@@ -93,6 +100,10 @@ impl TrashOutcome {
 /// Trashes each candidate in turn and records each trashed one in `history`.
 /// A candidate that can't be trashed is skipped; the rest still go.
 ///
+/// `stop` is checked before each candidate: once it is set (by Ctrl-C), the
+/// candidate in progress finishes, and the rest go to
+/// [`TrashOutcome::not_reached`] untouched.
+///
 /// A candidate that is in use is never trashed: one the scan marked in use,
 /// or one whose owner `owner_check` now finds running (it may have started since
 /// the scan).
@@ -101,11 +112,18 @@ pub fn trash_candidates(
     trasher: &dyn Trasher,
     history: &History,
     owner_check: &dyn OwnerCheck,
+    stop: &AtomicBool,
 ) -> TrashOutcome {
     let mut outcome = TrashOutcome::default();
     // One time for the whole run, so `restore` can tell runs apart.
     let run_time = SystemTime::now();
-    for candidate in candidates {
+    let mut candidates = candidates.into_iter();
+    while let Some(candidate) = candidates.next() {
+        if stop.load(Ordering::SeqCst) {
+            outcome.not_reached.push(candidate);
+            outcome.not_reached.extend(candidates);
+            break;
+        }
         if candidate.in_use
             || (!candidate.owners.is_empty() && owner_check.any_running(&candidate.owners))
         {
@@ -125,5 +143,6 @@ pub fn trash_candidates(
             Err(TrashError::Failed(why)) => outcome.failed.push((candidate, why)),
         }
     }
+    outcome.stopped = stop.load(Ordering::SeqCst);
     outcome
 }
