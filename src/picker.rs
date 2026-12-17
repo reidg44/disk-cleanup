@@ -120,6 +120,8 @@ pub struct Picker {
     typing_filter: bool,
     /// Shown until the next key.
     message: Option<String>,
+    /// Whether the treemap shows in place of the list (`t`, `clean` only).
+    treemap: bool,
 }
 
 /// A key the full-screen picker reacts to. The terminal layer turns its own
@@ -300,12 +302,20 @@ impl Picker {
             self.clamp_cursor();
             return Action::Continue;
         }
+        if self.treemap {
+            // Read-only for now: only `t` and Esc (back to the list) act.
+            if matches!(key, Key::Char('t') | Key::Esc) {
+                self.treemap = false;
+            }
+            return Action::Continue;
+        }
         match key {
             Key::Up | Key::Down | Key::Left | Key::Right => self.navigate(key),
             Key::Space => self.toggle_at_cursor(),
             Key::Char('a') => self.set_all(true),
             Key::Char('n') => self.set_all(false),
             Key::Char('/') => self.typing_filter = true,
+            Key::Char('t') if self.purpose == Purpose::Trash => self.treemap = true,
             Key::Esc if !self.filter.is_empty() => {
                 self.clear_filter();
                 self.clamp_cursor();
@@ -420,7 +430,7 @@ impl Picker {
     pub fn visible(&self) -> Vec<Entry> {
         let mut entries = Vec::new();
         let mut group = None;
-        for i in (0..self.rows.len()).filter(|&i| self.matches_filter(i)) {
+        for i in self.filtered() {
             let this = self.rows[i].group;
             if group != Some(this) {
                 group = Some(this);
@@ -431,6 +441,21 @@ impl Picker {
             }
         }
         entries
+    }
+
+    /// The rows the filter shows, by index in [`Picker::rows`], whether or
+    /// not their group is collapsed: what the treemap lays out.
+    #[must_use]
+    pub fn filtered(&self) -> Vec<usize> {
+        (0..self.rows.len())
+            .filter(|&i| self.matches_filter(i))
+            .collect()
+    }
+
+    /// Whether the treemap shows in place of the list.
+    #[must_use]
+    pub fn is_treemap(&self) -> bool {
+        self.treemap
     }
 
     /// The cursor's index in [`Picker::visible`].
@@ -1094,6 +1119,96 @@ mod tests {
         assert_eq!(picker.message(), Some(NOTHING_TICKED_MESSAGE));
         picker.handle(Key::Up);
         assert_eq!(picker.message(), None);
+    }
+
+    // The treemap (#35).
+
+    #[test]
+    fn t_toggles_the_treemap_and_keeps_cursor_and_ticks() {
+        let mut picker = mixed();
+        press(&mut picker, &[Key::Down, Key::Down, Key::Space]);
+        let (cursor, ticked) = (picker.cursor(), ticked_paths(&picker));
+        assert!(!picker.is_treemap());
+        assert_eq!(picker.handle(Key::Char('t')), Action::Continue);
+        assert!(picker.is_treemap());
+        assert_eq!(picker.handle(Key::Char('t')), Action::Continue);
+        assert!(!picker.is_treemap());
+        assert_eq!((picker.cursor(), ticked_paths(&picker)), (cursor, ticked));
+    }
+
+    #[test]
+    fn esc_leaves_the_treemap_and_other_keys_do_nothing_there() {
+        let mut picker = mixed();
+        press(
+            &mut picker,
+            &[Key::Down, Key::Char('/'), Key::Char('t'), Key::Enter],
+        );
+        let (cursor, ticked) = (picker.cursor(), ticked_paths(&picker));
+        picker.handle(Key::Char('t'));
+        for key in [
+            Key::Up,
+            Key::Down,
+            Key::Left,
+            Key::Right,
+            Key::Space,
+            Key::Enter,
+            Key::Backspace,
+            Key::Char('a'),
+            Key::Char('n'),
+            Key::Char('q'),
+            Key::Char('/'),
+        ] {
+            assert_eq!(picker.handle(key), Action::Continue, "{key:?}");
+            assert!(picker.is_treemap(), "{key:?}");
+        }
+        assert_eq!((picker.cursor(), ticked_paths(&picker)), (cursor, ticked));
+        assert!(!picker.is_typing_filter());
+        assert_eq!(picker.handle(Key::Esc), Action::Continue);
+        assert!(!picker.is_treemap());
+        assert_eq!(
+            picker.filter(),
+            "t",
+            "Esc leaves the treemap, not the filter"
+        );
+        assert_eq!(picker.handle(Key::Char('t')), Action::Continue);
+        assert_eq!(
+            picker.handle(Key::CtrlC),
+            Action::Quit,
+            "Ctrl-C still quits"
+        );
+    }
+
+    #[test]
+    fn t_is_filter_text_while_typing_and_does_nothing_in_restore() {
+        let mut picker = mixed();
+        press(&mut picker, &[Key::Char('/'), Key::Char('t')]);
+        assert!(!picker.is_treemap());
+        assert_eq!(picker.filter(), "t");
+        let mut restore = restore_sample();
+        restore.handle(Key::Char('t'));
+        assert!(!restore.is_treemap());
+    }
+
+    #[test]
+    fn filtered_is_the_rows_the_filter_shows_even_in_a_folded_group() {
+        let mut picker = mixed();
+        assert_eq!(picker.filtered().len(), 6);
+        press(
+            &mut picker,
+            &[
+                Key::Left,
+                Key::Char('/'),
+                Key::Char('t'),
+                Key::Char('a'),
+                Key::Enter,
+            ],
+        );
+        let paths: Vec<_> = picker
+            .filtered()
+            .into_iter()
+            .map(|i| picker.rows()[i].candidate.path.display().to_string())
+            .collect();
+        assert_eq!(paths, ["/old/target", "/b/target"]);
     }
 
     #[test]

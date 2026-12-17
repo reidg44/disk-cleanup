@@ -33,7 +33,8 @@ via `Picker::for_restore`: groups are clutter kinds or runs, and a locked
 row can't be ticked), driven by
   keys (`Picker::handle`, no terminal needed, so it is unit-tested);
   `src/tui.rs` is the full-screen picker on top of it (ratatui: key
-  mapping, confirm dialog, drawing, event loop); `src/tool_cache.rs`
+  mapping, confirm dialog, drawing, event loop); `src/treemap.rs` is the
+  treemap's pure layout (area + sizes → cell rects, `t` in the picker); `src/tool_cache.rs`
   finds tool caches at known locations and holds the shared cache finder
   (`CacheLocation`, `find_caches`); `src/app_cache.rs` lists app caches, one
   per folder in the OS cache location, and hides ones under `app_cache_min`; `src/owner.rs` decides whether

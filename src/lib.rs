@@ -24,6 +24,7 @@ mod scan;
 mod scan_record;
 mod tool_cache;
 mod trash;
+mod treemap;
 pub mod tui;
 mod untrashable;
 mod xdg;

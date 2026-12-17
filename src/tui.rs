@@ -17,13 +17,14 @@ use ratatui::DefaultTerminal;
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style, Stylize};
+use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::picker::{Action, Entry, Group, Key, Picker, Purpose, Row};
 use crate::report::{candidates, human_size};
 use crate::scan::{Candidate, ClutterKind};
+use crate::treemap;
 
 /// The smallest screen the picker draws in. Below it, only the too-small
 /// screen shows.
@@ -150,7 +151,8 @@ impl Screen {
     /// opens the exclude prompt, where only `y` excludes, Ctrl-C quits, and
     /// any other key cancels. `h` opens the help screen
     /// (unless a filter is being typed, where it is part of the filter); any
-    /// key but Ctrl-C then only closes it, and Ctrl-C quits.
+    /// key but Ctrl-C then only closes it, and Ctrl-C quits. In the treemap
+    /// (`t`, see [`Picker::handle`]) `x` does nothing.
     pub fn handle(&mut self, key: Key, too_small: bool) -> Outcome {
         if too_small {
             return match key {
@@ -187,6 +189,7 @@ impl Screen {
         }
         if key == Key::Char('x')
             && !self.picker.is_typing_filter()
+            && !self.picker.is_treemap()
             && self.picker.purpose() == Purpose::Trash
         {
             self.excluding = self.picker.cursor_row().map(|r| r.candidate.path.clone());
@@ -267,6 +270,33 @@ pub fn draw(frame: &mut Frame, screen: &Screen) {
         return;
     }
     let picker = &screen.picker;
+    if picker.is_treemap() {
+        let [title, map, hints] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        frame.render_widget(title_line(picker), title);
+        draw_treemap(frame, picker, map);
+        frame.render_widget(treemap_hint_line(picker), hints);
+    } else {
+        draw_list_screen(frame, picker, area);
+    }
+    if screen.confirming {
+        draw_dialog(frame, picker, area);
+    }
+    if let Some(path) = &screen.excluding {
+        draw_exclude(frame, path, area);
+    }
+    if screen.helping {
+        draw_help(frame, area, picker.purpose());
+    }
+}
+
+/// The list screen in the A+ layout: title, Candidates box, Details box,
+/// hints.
+fn draw_list_screen(frame: &mut Frame, picker: &Picker, area: Rect) {
     let [title, list, details, hints] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(3),
@@ -278,15 +308,159 @@ pub fn draw(frame: &mut Frame, screen: &Screen) {
     draw_list(frame, picker, list);
     draw_details(frame, picker, details);
     frame.render_widget(hint_line(picker, hints.width), hints);
-    if screen.confirming {
-        draw_dialog(frame, picker, area);
+}
+
+/// The treemap (#35): one block per candidate the filter shows, sized by
+/// reclaimable size, largest first, in its clutter kind's color. Ticked
+/// blocks start with `✓`, in-use ones are grey, the list cursor's candidate
+/// is drawn reversed, and blocks too small for a cell share one `N more`
+/// block.
+fn draw_treemap(frame: &mut Frame, picker: &Picker, area: Rect) {
+    let block = Block::bordered()
+        .border_style(Style::new().cyan())
+        .title(Line::from(" Treemap ").bold());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let rows = picker.rows();
+    let mut shown = picker.filtered();
+    shown.sort_by(|&a, &b| {
+        let (a, b) = (&rows[a].candidate, &rows[b].candidate);
+        b.reclaimable_size
+            .cmp(&a.reclaimable_size)
+            .then(a.path.cmp(&b.path))
+    });
+    if shown.is_empty() {
+        frame.render_widget(
+            Paragraph::new("No candidates match the filter.").dim(),
+            inner,
+        );
+        return;
     }
-    if let Some(path) = &screen.excluding {
-        draw_exclude(frame, path, area);
+    let sizes: Vec<u64> = shown
+        .iter()
+        .map(|&i| rows[i].candidate.reclaimable_size)
+        .collect();
+    let tiles = treemap::layout(inner, &sizes);
+    let cursor = match picker.visible().get(picker.cursor()) {
+        Some(Entry::Row(i)) => Some(*i),
+        _ => None,
+    };
+    for (&rect, &i) in tiles.blocks.iter().zip(&shown) {
+        let row = &rows[i];
+        let mut style = tile_style(row);
+        if cursor == Some(i) {
+            style = style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
+        }
+        let mark = if row.ticked { "✓ " } else { "" };
+        let name = format!("{mark}{}", short_name(&row.candidate.path));
+        draw_tile(frame, rect, style, &name, row.candidate.reclaimable_size);
     }
-    if screen.helping {
-        draw_help(frame, area, picker.purpose());
+    if let Some(rect) = tiles.more {
+        let rest = &shown[tiles.blocks.len()..];
+        let size = rest
+            .iter()
+            .map(|&i| rows[i].candidate.reclaimable_size)
+            .sum();
+        draw_tile(
+            frame,
+            rect,
+            Style::new().black().on_gray(),
+            &format!("{} more", rest.len()),
+            size,
+        );
     }
+}
+
+/// A treemap block's colors: its clutter kind's color behind dark or light
+/// text, or grey when it is locked (in use).
+fn tile_style(row: &Row) -> Style {
+    if row.lock.is_some() {
+        return Style::new().gray().on_dark_gray();
+    }
+    let kind = row.candidate.clutter_kind;
+    let text = if kind == ClutterKind::AppCache {
+        Color::Black
+    } else {
+        Color::White
+    };
+    Style::new().fg(text).bg(kind_color(kind))
+}
+
+/// One treemap block: filled in `style`, its name on the first line (cut
+/// to fit) and its size on the next (only when it fits whole). A block at least 3x2 keeps a
+/// blank column at its right and a blank line at its bottom, so neighbours
+/// of one color stay apart.
+fn draw_tile(frame: &mut Frame, rect: Rect, style: Style, name: &str, size: u64) {
+    let fill = Rect {
+        width: if rect.width >= 3 {
+            rect.width - 1
+        } else {
+            rect.width
+        },
+        height: if rect.height >= 2 {
+            rect.height - 1
+        } else {
+            rect.height
+        },
+        ..rect
+    };
+    let width = usize::from(fill.width);
+    let size = human_size(size);
+    let lines = if fill.height >= 2 {
+        let mut lines = vec![Line::from(fit_label(name, width))];
+        if size.chars().count() <= width {
+            lines.push(Line::from(size));
+        }
+        lines
+    } else {
+        let both = format!("{name} {size}");
+        vec![Line::from(if both.chars().count() <= width {
+            both
+        } else {
+            fit_label(name, width)
+        })]
+    };
+    frame.render_widget(Paragraph::new(lines).style(style), fill);
+}
+
+/// A block's label cut to `width`: a leading `✓ ` stays, and the rest keeps
+/// its end, as [`fit`] does.
+fn fit_label(label: &str, width: usize) -> String {
+    match label.strip_prefix("✓ ") {
+        Some(rest) if width > 2 => format!("✓ {}", fit(rest, width - 2)),
+        _ => fit(label, width),
+    }
+}
+
+/// A candidate's name in the treemap: its last two path parts
+/// ("old-game/target"), since "target" alone says little.
+fn short_name(path: &Path) -> String {
+    let parts: Vec<String> = path
+        .components()
+        .rev()
+        .take(2)
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .filter(|p| p != "/")
+        .collect();
+    parts.into_iter().rev().collect::<Vec<_>>().join("/")
+}
+
+/// The treemap's hint line: how to go back, and help.
+fn treemap_hint_line(picker: &Picker) -> Line<'static> {
+    let key = |s: &'static str| Span::raw(s).cyan().bold();
+    let words = |s: &'static str| Span::raw(s).dim();
+    let mut spans = vec![
+        key("t"),
+        words("/"),
+        key("Esc"),
+        words(" back to the list  "),
+        key("h"),
+        words(" help"),
+    ];
+    if !picker.filter().is_empty() {
+        spans.insert(0, Span::raw(format!("[/{}] ", picker.filter())).cyan());
+    }
+    Line::from(spans)
 }
 
 /// "disk-cleanup clean" (or "restore") on cyan, then the ticked count and
@@ -849,7 +1023,7 @@ fn help_lines(purpose: Purpose) -> Vec<Line<'static>> {
     lines
 }
 
-/// The help screen's key lines; `x` only for `clean`.
+/// The help screen's key lines; `x` and `t` only for `clean`.
 fn help_keys(restoring: bool) -> Vec<Line<'static>> {
     let words = |s: &'static str| Span::raw(s);
     let key = |s: &'static str| Span::raw(s).cyan().bold();
@@ -888,6 +1062,11 @@ fn help_keys(restoring: bool) -> Vec<Line<'static>> {
             words("  "),
             key("x"),
             words(" keep the row out of every scan (adds it to excludes)"),
+        ]));
+        lines.push(Line::from(vec![
+            words("  "),
+            key("t"),
+            words(" treemap: blocks sized by reclaimable size"),
         ]));
     }
     lines
@@ -1048,8 +1227,13 @@ mod tests {
     /// one, a free and an in-use tool cache, an app cache with a long path,
     /// and a large file.
     fn sample() -> Picker {
+        Picker::new(sample_plan())
+    }
+
+    /// The plan behind [`sample`].
+    fn sample_plan() -> TrashPlan {
         use ClutterKind::{AppCache, BuildArtifact, LargeFile, ToolCache};
-        Picker::new(TrashPlan {
+        TrashPlan {
             to_trash: vec![
                 candidate(
                     BuildArtifact,
@@ -1103,7 +1287,7 @@ mod tests {
                     false,
                 ),
             ],
-        })
+        }
     }
 
     fn screen_after(keys: &[Key]) -> Screen {
@@ -1554,6 +1738,119 @@ mod tests {
         let screen = screen_after(&[Key::Char('h')]);
         insta::assert_snapshot!("80x24_help", render(&screen, 80, 24).backend());
         insta::assert_snapshot!("64x18_help", render(&screen, 64, 18).backend());
+    }
+
+    // The treemap (#35).
+
+    /// [`sample`] plus five 2 MB build artifacts, too small for a block, so
+    /// they share the `N more` block; after `keys`.
+    fn treemap_screen(keys: &[Key]) -> Screen {
+        let mut plan = sample_plan();
+        for n in 1..=5 {
+            plan.left_out.push(candidate(
+                ClutterKind::BuildArtifact,
+                &format!("/Users/me/tiny/{n}/target"),
+                2_000_000,
+                "",
+                false,
+            ));
+        }
+        let mut screen = Screen::new(Picker::new(plan));
+        for &key in keys {
+            assert_eq!(screen.handle(key, false), Outcome::Continue, "{key:?}");
+        }
+        screen
+    }
+
+    #[test]
+    fn treemap_snapshots() {
+        // The cursor on old-game/target (ticked), cargo's registry in use.
+        let screen = treemap_screen(&[Key::Down, Key::Char('t')]);
+        assert!(screen.picker().is_treemap());
+        insta::assert_snapshot!("80x24_treemap", render(&screen, 80, 24).backend());
+        insta::assert_snapshot!("64x18_treemap", render(&screen, 64, 18).backend());
+    }
+
+    #[test]
+    fn treemap_blocks_use_kind_colors_with_the_cursor_reversed() {
+        let screen = treemap_screen(&[Key::Down, Key::Char('t')]);
+        let terminal = render(&screen, 80, 24);
+        let buffer = terminal.backend().buffer();
+        let style = |text: &str| {
+            let (x, y) = find(buffer, text);
+            buffer[(x, y)].style()
+        };
+        let cursor = style("✓ old-game/target");
+        assert_eq!(cursor.bg, Some(Color::Blue));
+        assert!(cursor.add_modifier.contains(Modifier::REVERSED));
+        let ticked = style("rter/target");
+        assert_eq!(
+            (ticked.fg, ticked.bg),
+            (Some(Color::White), Some(Color::Blue))
+        );
+        assert!(!ticked.add_modifier.contains(Modifier::REVERSED));
+        assert_eq!(style("Downloads/ubuntu").bg, Some(Color::Red));
+        assert_eq!(style("/pip").bg, Some(Color::Magenta));
+        assert_eq!(style("index").bg, Some(Color::Yellow), "the app cache");
+        let in_use = style(".cargo/registry");
+        assert_eq!(in_use.bg, Some(Color::DarkGray), "in use is grey");
+        assert_eq!(style("5 more").bg, Some(Color::Gray));
+        // The tiny ones are only in the `N more` block.
+        assert!(try_find(buffer, "tiny", 0).is_none());
+    }
+
+    #[test]
+    fn the_treemap_shows_only_what_the_filter_shows() {
+        let mut keys = vec![Key::Char('/')];
+        keys.extend("projects".chars().map(Key::Char));
+        keys.extend([Key::Enter, Key::Char('t')]);
+        let screen = treemap_screen(&keys);
+        let terminal = render(&screen, 80, 24);
+        let buffer = terminal.backend().buffer();
+        // Only old-game, photo-sorter and site are under projects.
+        find(buffer, "old-game");
+        find(buffer, "✓ …ter/target");
+        find(buffer, "…node_modules");
+        for gone in ["ubuntu", "pip", "cargo", "index", "more"] {
+            assert!(try_find(buffer, gone, 2).is_none(), "{gone}");
+        }
+        find(buffer, "[/projects] t/Esc back to the list");
+        let none = treemap_screen(&[Key::Char('/'), Key::Char('z'), Key::Enter, Key::Char('t')]);
+        find(
+            render(&none, 80, 24).backend().buffer(),
+            "No candidates match the filter.",
+        );
+    }
+
+    #[test]
+    fn help_and_ctrl_c_work_in_the_treemap_and_x_does_nothing() {
+        let mut screen = treemap_screen(&[Key::Down, Key::Char('t')]);
+        assert_eq!(screen.handle(Key::Char('x'), false), Outcome::Continue);
+        assert_eq!(screen.excluding(), None);
+        assert_eq!(screen.handle(Key::Char('h'), false), Outcome::Continue);
+        assert!(screen.is_helping());
+        assert_eq!(screen.handle(Key::Esc, false), Outcome::Continue);
+        assert!(!screen.is_helping());
+        assert!(
+            screen.picker().is_treemap(),
+            "closing help goes back to the treemap"
+        );
+        for key in [Key::Enter, Key::Char('q'), Key::Space] {
+            assert_eq!(screen.handle(key, false), Outcome::Continue, "{key:?}");
+            assert!(!screen.is_confirming() && screen.picker().is_treemap());
+        }
+        assert_eq!(screen.handle(Key::Esc, false), Outcome::Continue);
+        assert!(!screen.picker().is_treemap());
+        assert_eq!(screen.picker().cursor(), 1, "the list cursor is kept");
+        let mut screen = treemap_screen(&[Key::Char('t')]);
+        assert_eq!(screen.handle(Key::CtrlC, false), Outcome::Quit);
+    }
+
+    #[test]
+    fn short_names_keep_the_last_two_parts() {
+        assert_eq!(short_name(Path::new("/Users/me/p/target")), "p/target");
+        assert_eq!(short_name(Path::new("/uv")), "uv");
+        assert_eq!(fit_label("✓ projects/old-game/target", 10), "✓ …/target");
     }
 
     /// The hint line at `width`, as text.

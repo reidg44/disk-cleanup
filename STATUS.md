@@ -8,8 +8,9 @@ build artifact folders (#28), the free-space lines (#29), the restore
 picker (#30), `x` to exclude a row from the picker (#31), the scan
 timing study (#32), untrashable space (#33: Docker's disk image, APFS
 local snapshots), the scan on several threads (#36), and scan records
-with "Since last scan" (#34) are done. Next: #35 (treemap on `t`), then
-#37 (which candidates grew most, now unblocked) and #38 (blocked by #35).
+with "Since last scan" (#34), and the read-only treemap on `t` (#35) are
+done. Next: #37 (which candidates grew most), then #38 (move and tick in
+the treemap).
 
 ## Where things stand
 
@@ -62,6 +63,16 @@ with "Since last scan" (#34) are done. Next: #35 (treemap on `t`), then
 - v1 plan: parent issue #1.
 
 ## Notes for the next slices
+
+- The treemap (#35): `t` in `clean`'s picker sets `Picker::is_treemap`;
+  there only `t`/Esc (back), `h`, and Ctrl-C act (`Screen` also skips `x`).
+  `src/treemap.rs::layout` is squarified on half-height units (cells are
+  2:1) with rounded shared edges, so blocks tile exactly; sizes too small
+  for a cell fold into one `N more` block that gets at least ~2 cells.
+  `tui::draw_treemap` lays out `Picker::filtered` (the filter applies,
+  folded groups still show), largest first; the list cursor's block is
+  drawn reversed. For #38: block order is `filtered` sorted by size, then
+  path, and the cursor still lives in `visible()` indexes.
 
 - Scan records (#34): `src/scan_record.rs` keeps `scans.jsonl` beside
   `history.jsonl`; `remember_scan` in `src/main.rs` records every `scan`
