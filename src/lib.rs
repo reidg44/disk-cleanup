@@ -38,7 +38,10 @@ pub use permission::{
     FULL_DISK_ACCESS_URL, NOTICE as PERMISSION_NOTICE, notice_marker, notice_once, offer_access,
     open_full_disk_access, reads_protected, render_denied,
 };
-pub use picker::{Picker, Refusal, Row, run_picker};
+pub use picker::{
+    Action, Entry, GroupStats, IN_USE_MESSAGE, Key, NOTHING_TICKED_MESSAGE, Picker, Refusal, Row,
+    run_picker,
+};
 pub use plan::{TrashOutcome, TrashPlan, plan, trash_candidates};
 pub use report::{
     hidden_note, render_dry_run, render_human, render_json, render_outcome, render_restore,

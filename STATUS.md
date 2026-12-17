@@ -2,8 +2,9 @@
 
 ## Resume here
 
-v1 (#1) is done, and so is #12 (Linux app-cache owner map). Next ticket:
-#21 (TUI: picker state model driven by keys). The full-screen TUI picker is
+v1 (#1) is done, and so are #12 (Linux app-cache owner map) and #21 (the
+picker's key-driven state model). Next ticket: #22 (TUI: full-screen picker
+in clean). The full-screen TUI picker is
 planned in the wayfinder map #15, and every decision on it is made: ratatui +
 crossterm (#16), scope and keys (#17), layout A+ (#18; prototype on
 branch `prototype/18-tui-layout`, never merged), testing (#19) and the
@@ -65,6 +66,11 @@ picker, blocked by #21), #23 (Ctrl-C while trashing).
   denied folders in every mode, and only picker mode offers Full Disk Access
   and a rescan, whose report then feeds the picker.
 - The picker is line-based, not raw mode: Esc works only as Esc then Enter.
+- The full-screen picker's state lives in `Picker` (`src/picker.rs`):
+  `handle(Key) -> Action`, read through `visible()` (`Entry::Header`/`Row`),
+  `cursor()`, `message()`, `filter()`, `is_collapsed()` and `group_stats()`.
+  #22 maps crossterm events to `Key` (`Backspace` included) and renders that.
+  Space on a group header toggles only the rows the filter shows.
 - A terminal gets Full Disk Access only after it is quit and reopened, so the
   in-process rescan rarely helps after granting FDA.
 - Driving the CLI under `script` with piped input: keep stdin open
