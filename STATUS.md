@@ -3,9 +3,9 @@
 ## Resume here
 
 v1 (#1), the full-screen picker (map #15), the silent picker trash (#26),
-and the Go, pnpm, yarn, and Xcode DerivedData tool caches (#27) are done.
-Next: #28 (Dart, SvelteKit, Nuxt, Turborepo, Parcel, and Terraform build
-artifacts); #29-#33 are ready after it.
+the Go, pnpm, yarn, and Xcode DerivedData tool caches (#27), and six more
+build artifact folders (#28) are done. Next: #29 (free disk space before and
+after trashing); #30-#33 are ready after it.
 
 ## Where things stand
 
@@ -58,6 +58,11 @@ artifacts); #29-#33 are ready after it.
 - v1 plan: parent issue #1.
 
 ## Notes for the next slices
+
+- Build artifacts live in `BUILD_ARTIFACTS` (`src/scan.rs`). A marker
+  starting with `*` matches any file ending with the rest (`*.tf` beside
+  `.terraform`). The Details box's reason text is in `tui::reason`; a
+  folder-specific rebuild hint (`terraform init`) is matched there by name.
 
 - A tool cache can be never pre-ticked (Xcode's DerivedData):
   `CacheLocation::never_pre_ticked(why)` sets `Candidate::never_pre_ticked`,

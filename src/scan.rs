@@ -214,7 +214,8 @@ pub(crate) fn total_reclaimable_size(candidates: &[Candidate]) -> u64 {
 }
 
 /// Build-artifact folder names and the markers that make them count. Any one
-/// marker beside the folder is enough.
+/// marker beside the folder is enough. A marker starting with `*` matches any
+/// file whose name ends with the rest (`*.tf`).
 const BUILD_ARTIFACTS: &[(&str, &[&str])] = &[
     ("target", &["Cargo.toml"]),
     ("node_modules", &["package.json"]),
@@ -233,6 +234,12 @@ const BUILD_ARTIFACTS: &[(&str, &[&str])] = &[
         ],
     ),
     (".zig-cache", &["build.zig"]),
+    (".dart_tool", &["pubspec.yaml"]),
+    (".svelte-kit", &["package.json"]),
+    (".nuxt", &["package.json"]),
+    (".turbo", &["package.json"]),
+    (".parcel-cache", &["package.json"]),
+    (".terraform", &["*.tf"]),
 ];
 
 /// Whether `dir` is a build artifact: its marker sits beside it.
@@ -244,7 +251,22 @@ pub(crate) fn is_build_artifact(dir: &Path) -> bool {
         .iter()
         .filter(|(folder, _)| name == *folder)
         .flat_map(|(_, markers)| markers.iter())
-        .any(|marker| parent.join(marker).is_file())
+        .any(|marker| marker_beside(parent, marker))
+}
+
+/// Whether `marker` sits in `parent` as a file: that exact name, or for a
+/// `*` marker any file whose name ends with the rest.
+fn marker_beside(parent: &Path, marker: &str) -> bool {
+    let Some(suffix) = marker.strip_prefix('*') else {
+        return parent.join(marker).is_file();
+    };
+    fs::read_dir(parent).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.len() > suffix.len() && name.ends_with(suffix) && e.path().is_file()
+        })
+    })
 }
 
 /// Scans every root in `scan_roots` and merges the results, largest first.

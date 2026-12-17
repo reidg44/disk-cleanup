@@ -18,7 +18,8 @@ _Avoid_: type, category, class
 
 **Build artifact**:
 Output a build tool wrote inside a project folder (for example `target/`,
-`node_modules/`, `.venv/`) that the project can regenerate.
+`node_modules/`, `.venv/`, `.dart_tool/`, `.terraform/`) that the project can
+regenerate.
 _Avoid_: build output, build dir
 
 **Tool cache**:
@@ -43,7 +44,8 @@ _Avoid_: big file, old file, stale file
 
 **Marker**:
 The project file that must sit next to a folder for that folder to count as a
-build artifact (for example `Cargo.toml` beside `target/`).
+build artifact (for example `Cargo.toml` beside `target/`). A marker can be a
+file pattern: any `*.tf` file beside `.terraform/`.
 _Avoid_: signature, indicator
 
 **Owner**:

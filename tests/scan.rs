@@ -44,6 +44,45 @@ fn folder_counts_only_when_its_marker_sits_beside_it() {
 }
 
 #[test]
+fn new_folders_count_only_beside_their_markers() {
+    // (folder, marker) pairs from #28.
+    let pairs = [
+        (".dart_tool", "pubspec.yaml"),
+        (".svelte-kit", "package.json"),
+        (".nuxt", "package.json"),
+        (".turbo", "package.json"),
+        (".parcel-cache", "package.json"),
+        (".terraform", "main.tf"),
+    ];
+    for (folder, marker) in pairs {
+        let home = TempDir::new().unwrap();
+        let h = home.path();
+        write_file(&h.join("with").join(marker), 10);
+        write_file(&h.join("with").join(folder).join("x"), 100);
+        // A file inside it is never walked into: nested markers don't count.
+        write_file(&h.join("with").join(folder).join("in/package.json"), 10);
+        write_file(&h.join("with").join(folder).join("in/node_modules/y"), 10);
+        write_file(&h.join("without").join(folder).join("x"), 100);
+        assert_eq!(found(h), vec![h.join("with").join(folder)], "{folder}");
+    }
+}
+
+#[test]
+fn terraform_counts_beside_any_tf_file_and_nothing_else() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    write_file(&h.join("infra/network.tf"), 10);
+    write_file(&h.join("infra/.terraform/providers/p"), 100);
+    // Look-alikes beside these don't count.
+    write_file(&h.join("json/main.tf.json.bak"), 10);
+    write_file(&h.join("json/terraform.tfvars"), 10);
+    write_file(&h.join("json/.terraform/p"), 100);
+    write_file(&h.join("dir/x.tf/inner"), 10);
+    write_file(&h.join("dir/.terraform/p"), 100);
+    assert_eq!(found(h), vec![h.join("infra/.terraform")]);
+}
+
+#[test]
 fn every_candidate_is_a_build_artifact() {
     let home = TempDir::new().unwrap();
     let h = home.path();

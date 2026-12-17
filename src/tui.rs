@@ -472,7 +472,14 @@ fn reason(row: &Row) -> &'static str {
     if let Some(why) = c.never_pre_ticked {
         return why;
     }
+    let terraform = c.path.file_name().is_some_and(|n| n == ".terraform");
     match (c.clutter_kind, row.pre_tickable) {
+        (ClutterKind::BuildArtifact, true) if terraform => {
+            "Pre-ticked: its project looks dormant, and `terraform init` recreates it."
+        }
+        (ClutterKind::BuildArtifact, false) if terraform => {
+            "Not pre-ticked: its project changed recently. `terraform init` recreates it."
+        }
         (ClutterKind::BuildArtifact, true) => {
             "Pre-ticked: its project looks dormant, and a build recreates it."
         }
@@ -819,6 +826,27 @@ mod tests {
             in_use,
             never_pre_ticked: None,
         }
+    }
+
+    #[test]
+    fn details_say_terraform_init_recreates_a_terraform_folder() {
+        for pre_tickable in [true, false] {
+            let row = Row {
+                candidate: candidate(ClutterKind::BuildArtifact, "/i/.terraform", 1, "", false),
+                ticked: pre_tickable,
+                pre_tickable,
+            };
+            assert!(
+                reason(&row).contains("`terraform init` recreates it"),
+                "{pre_tickable}"
+            );
+        }
+        let other = Row {
+            candidate: candidate(ClutterKind::BuildArtifact, "/i/.nuxt", 1, "", false),
+            ticked: true,
+            pre_tickable: true,
+        };
+        assert!(!reason(&other).contains("terraform"));
     }
 
     #[test]

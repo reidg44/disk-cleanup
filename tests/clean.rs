@@ -106,6 +106,27 @@ fn only_build_artifacts_of_dormant_projects_are_picked() {
 }
 
 #[test]
+fn new_build_artifacts_are_pre_ticked_only_in_dormant_projects() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    write_file(&home.join("infra/main.tf"), 10);
+    write_file(&home.join("infra/.terraform/p"), 5_000);
+    age_files(&home.join("infra"), 40);
+    write_file(&home.join("site/package.json"), 10);
+    write_file(&home.join("site/.nuxt/x"), 7_000);
+    age_files(&home.join("site"), 2);
+    let plan = plan(
+        scan(&home, &excludes(&home)),
+        &excludes(&home),
+        thirty_days_ago(),
+    );
+    let picked: Vec<&Path> = plan.to_trash.iter().map(|c| c.path.as_path()).collect();
+    assert_eq!(picked, vec![home.join("infra/.terraform")]);
+    let left: Vec<&Path> = plan.left_out.iter().map(|c| c.path.as_path()).collect();
+    assert_eq!(left, vec![home.join("site/.nuxt")]);
+}
+
+#[test]
 fn trashing_moves_candidates_and_records_history() {
     let (_dir, home) = sample_home();
     let plan = plan(
