@@ -780,55 +780,124 @@ fn hint_line(picker: &Picker, width: u16) -> Line<'static> {
             Span::raw("▏  Enter done · Esc clear").dim(),
         ]);
     }
-    let key = |s: &'static str| Span::raw(s).cyan().bold();
-    let words = |s: &'static str| Span::raw(s).dim();
-    let narrow = vec![
-        key("↑↓←→"),
-        words(" move · "),
-        key("Space"),
-        words(" tick · "),
-        key("a n"),
-        words(" · "),
-        key("/"),
-        words(" filter · "),
-        key("Enter"),
-        words(" · "),
-        key("q"),
-        words(" · "),
-        key("h"),
-        words(" help"),
-    ];
-    let wide = vec![
-        key("↑↓←→"),
-        words(" move/fold  "),
-        key("Space"),
-        words(" tick  "),
-        key("a"),
-        words("/"),
-        key("n"),
-        words(" all/none  "),
-        key("/"),
-        words(" filter  "),
-        key("Enter"),
-        words(match picker.purpose() {
-            Purpose::Trash => " trash…  ",
-            Purpose::Restore => " restore…  ",
-        }),
-        key("q"),
-        words(" quit  "),
-        key("h"),
-        words(" help"),
-    ];
-    // The wide hints when they fit ("restore…" is longer than "trash…").
-    let mut spans = if Line::from(wide.clone()).width() <= usize::from(width) {
-        wide
-    } else {
-        narrow
-    };
+    let tiers = hint_tiers(picker.purpose());
+    let last = tiers.len() - 1;
+    let mut spans = tiers
+        .into_iter()
+        .enumerate()
+        .find(|(i, t)| *i == last || Line::from(t.clone()).width() <= usize::from(width))
+        .map_or_else(Vec::new, |(_, t)| t);
     if !picker.filter().is_empty() {
         spans.insert(0, Span::raw(format!("[/{}] ", picker.filter())).cyan());
     }
     Line::from(spans)
+}
+
+/// The key hints, widest first: [`hint_line`] shows the first that fits,
+/// else the last. In `clean` every one names `t` (the treemap).
+fn hint_tiers(purpose: Purpose) -> Vec<Vec<Span<'static>>> {
+    let key = |s: &'static str| Span::raw(s).cyan().bold();
+    let words = |s: &'static str| Span::raw(s).dim();
+    // Widest first; the first that fits is shown, else the last.
+    match purpose {
+        // 91, 77 and 56 columns: every one names `t`.
+        Purpose::Trash => vec![
+            vec![
+                key("↑↓←→"),
+                words(" move/fold  "),
+                key("Space"),
+                words(" tick  "),
+                key("a"),
+                words("/"),
+                key("n"),
+                words(" all/none  "),
+                key("/"),
+                words(" filter  "),
+                key("t"),
+                words(" treemap  "),
+                key("Enter"),
+                words(" trash…  "),
+                key("q"),
+                words(" quit  "),
+                key("h"),
+                words(" help"),
+            ],
+            vec![
+                key("↑↓←→"),
+                words("  "),
+                key("Space"),
+                words(" tick  "),
+                key("a"),
+                words("/"),
+                key("n"),
+                words(" all/none  "),
+                key("/"),
+                words(" filter  "),
+                key("t"),
+                words(" map  "),
+                key("Enter"),
+                words(" trash…  "),
+                key("q"),
+                words(" quit  "),
+                key("h"),
+                words(" help"),
+            ],
+            vec![
+                key("↑↓←→"),
+                words("  "),
+                key("Space"),
+                words(" tick  "),
+                key("a n"),
+                words("  "),
+                key("/"),
+                words(" filter  "),
+                key("t"),
+                words(" map  "),
+                key("Enter"),
+                words("  "),
+                key("q"),
+                words("  "),
+                key("h"),
+                words(" help"),
+            ],
+        ],
+        Purpose::Restore => vec![
+            vec![
+                key("↑↓←→"),
+                words(" move/fold  "),
+                key("Space"),
+                words(" tick  "),
+                key("a"),
+                words("/"),
+                key("n"),
+                words(" all/none  "),
+                key("/"),
+                words(" filter  "),
+                key("Enter"),
+                words(" restore…  "),
+                key("q"),
+                words(" quit  "),
+                key("h"),
+                words(" help"),
+            ],
+            vec![
+                key("↑↓←→"),
+                words(" move · "),
+                key("Space"),
+                words(" tick · "),
+                key("a n"),
+                words(" · "),
+                key("/"),
+                words(" filter · "),
+                key("Enter"),
+                words(" · "),
+                key("q"),
+                words(" · "),
+                key("h"),
+                words(" help"),
+            ],
+        ],
+    }
 }
 
 /// The confirm dialog, centered over the picker: the total, the ticked
@@ -1858,6 +1927,25 @@ mod tests {
         let terminal = render(&Screen::new(sample()), width, 24);
         let buffer = terminal.backend().buffer();
         (0..width).map(|x| buffer[(x, 23)].symbol()).collect()
+    }
+
+    #[test]
+    fn the_clean_hint_line_names_t_at_every_width() {
+        for width in [MIN_WIDTH, 64, 79, 80, 90, 91, 100] {
+            let line = hints(width);
+            assert!(
+                line.contains("t map") || line.contains("t treemap"),
+                "{width}: {line:?}"
+            );
+        }
+        assert!(
+            hints(100).contains("t treemap"),
+            "the wide form says treemap"
+        );
+        let terminal = render(&restore_screen(&[]), 100, 24);
+        let buffer = terminal.backend().buffer();
+        let line: String = (0..100).map(|x| buffer[(x, 23)].symbol()).collect();
+        assert!(!line.contains(" t "), "restore has no treemap: {line:?}");
     }
 
     #[test]

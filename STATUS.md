@@ -71,7 +71,8 @@ the treemap).
   for a cell fold into one `N more` block that gets at least ~2 cells.
   `tui::draw_treemap` lays out `Picker::filtered` (the filter applies,
   folded groups still show), largest first; the list cursor's block is
-  drawn reversed. For #38: block order is `filtered` sorted by size, then
+  drawn reversed. The list's hint line has three widths (`hint_tiers`:
+  91, 77 and 56 columns), and in `clean` each one names `t`. For #38: block order is `filtered` sorted by size, then
   path, and the cursor still lives in `visible()` indexes.
 
 - Scan records (#34): `src/scan_record.rs` keeps `scans.jsonl` beside
