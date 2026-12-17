@@ -3,15 +3,18 @@
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The result of measuring one folder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Measurement {
     /// Bytes of disk blocks that trashing the folder frees.
     pub reclaimable_size: u64,
     /// Folders inside it that couldn't be read (their contents aren't counted).
     pub unreadable: usize,
+    /// The unreadable folders the OS refused to let us read (denied
+    /// folders, see `ScanReport::denied`).
+    pub denied: Vec<PathBuf>,
 }
 
 /// Bytes per block in `st_blocks`, which POSIX fixes at 512.
@@ -48,9 +51,15 @@ pub(crate) fn measure(root: &Path) -> Measurement {
         out.reclaimable_size += meta.blocks() * BLOCK_BYTES;
     }
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            out.unreadable += 1;
-            continue;
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                out.unreadable += 1;
+                if crate::scan::is_os_refusal(&e) {
+                    out.denied.push(dir);
+                }
+                continue;
+            }
         };
         for entry in entries.flatten() {
             // DirEntry::metadata does not follow symlinks, so a symlink counts

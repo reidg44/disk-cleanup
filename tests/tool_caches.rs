@@ -233,7 +233,8 @@ fn scan_json_has_in_use_and_owners() {
     let out = run(&home, &["scan", "--json"], &[]);
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let entry = |p: &Path| {
-        json.as_array()
+        json["candidates"]
+            .as_array()
             .unwrap()
             .iter()
             .find(|e| e["path"] == p.display().to_string())

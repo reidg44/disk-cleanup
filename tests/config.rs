@@ -38,7 +38,7 @@ fn paths(out: &Output) -> Vec<String> {
         String::from_utf8_lossy(&out.stderr)
     );
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let mut list: Vec<String> = value
+    let mut list: Vec<String> = value["candidates"]
         .as_array()
         .unwrap()
         .iter()

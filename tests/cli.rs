@@ -54,7 +54,7 @@ fn json_prints_candidates_with_kind_path_and_bytes() {
     let out = run(&root, &["scan", "--json"], &[]);
     assert!(out.status.success());
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let list = value.as_array().unwrap();
+    let list = value["candidates"].as_array().unwrap();
     assert_eq!(list.len(), 2);
     assert_eq!(list[0]["clutter_kind"], "build_artifact");
     assert_eq!(

@@ -72,8 +72,16 @@ _Avoid_: size, apparent size, file size
 ## Workflow
 
 **Scan**:
-A read-only pass that finds clutter and measures its size. Changes nothing.
+A read-only pass that finds clutter and measures its size. Changes none of the
+user's files (it may only record, in its own state folder, that the macOS
+permission notice was shown).
 _Avoid_: search, analyze, audit
+
+**Denied folder**:
+A folder the scan skipped because the operating system refused to let it read
+it (macOS privacy protection, `EPERM`), as opposed to one whose own permissions
+shut the user out. Full Disk Access can fix it. Listed under `skipped` in JSON.
+_Avoid_: blocked folder, protected folder, refused folder
 
 **Candidate**:
 One piece of clutter the scan found, such as one `target/` folder or the

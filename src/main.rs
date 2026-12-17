@@ -7,11 +7,12 @@ use std::time::{Duration, SystemTime};
 
 use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
-    Candidate, Config, Excludes, History, IfMissing, Os, Picker, RunningProcesses, ScanReport,
-    SystemTrash, app_cache_root, app_caches_in, default_config_path, default_history_path,
-    find_app_caches, find_tool_caches, find_unopened_downloads, known_tool_caches, plan,
-    render_dry_run, render_human, render_json, render_outcome, run_picker, scan_all,
-    trash_candidates, unreadable_note,
+    Candidate, Config, Excludes, History, IfMissing, Os, PERMISSION_NOTICE, Picker,
+    RunningProcesses, ScanReport, SystemTrash, app_cache_root, app_caches_in, default_config_path,
+    default_history_path, find_app_caches, find_tool_caches, find_unopened_downloads,
+    known_tool_caches, notice_marker, notice_once, offer_access, open_full_disk_access, plan,
+    reads_protected, render_denied, render_dry_run, render_human, render_json, render_outcome,
+    run_picker, scan_all, trash_candidates, unreadable_note,
 };
 
 /// Find and reclaim disk space from caches, build artifacts, and other clutter.
@@ -100,13 +101,16 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
 
     match cli.command {
         Command::Scan { roots, json } => {
-            let report = scan(&setup, roots)?;
+            let report = scan(&setup, &roots)?;
             if json {
                 println!("{}", render_json(&report));
+                print_unreadable_note(&report);
             } else {
-                print!("{}", render_human(&report));
+                print_human(&report);
+                if Os::current() == Os::MacOs {
+                    ask_for_access(&setup, &roots, &report)?;
+                }
             }
-            print_unreadable_note(&report);
             Ok(ExitCode::SUCCESS)
         }
         Command::Clean {
@@ -126,7 +130,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             } else {
                 Mode::DryRun
             };
-            run_clean(&setup, roots, mode)
+            run_clean(&setup, &roots, mode)
         }
     }
 }
@@ -143,7 +147,7 @@ enum Mode {
 }
 
 /// `clean` in the given mode.
-fn run_clean(setup: &Setup, roots: RootArgs, mode: Mode) -> Result<ExitCode, String> {
+fn run_clean(setup: &Setup, roots: &RootArgs, mode: Mode) -> Result<ExitCode, String> {
     let report = scan(setup, roots)?;
     let unreadable = report.unreadable;
     let days = setup.config.dormant_days;
@@ -206,9 +210,9 @@ fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>) -> ExitCode {
 /// caches, and the system's cache location (plus the config's) for app
 /// caches. `--root` wins over the config's roots, which win over the home
 /// folder; it doesn't change where caches or downloads are.
-fn scan(setup: &Setup, roots: RootArgs) -> Result<ScanReport, String> {
-    let (scan_roots, from_config) = match (roots.scan_roots, &setup.config.scan_roots) {
-        (flags, _) if !flags.is_empty() => (flags, false),
+fn scan(setup: &Setup, roots: &RootArgs) -> Result<ScanReport, String> {
+    let (scan_roots, from_config) = match (&roots.scan_roots, &setup.config.scan_roots) {
+        (flags, _) if !flags.is_empty() => (flags.clone(), false),
         (_, Some(configured)) => (configured.clone(), true),
         _ => (vec![setup.home.clone()], false),
     };
@@ -227,6 +231,21 @@ fn scan(setup: &Setup, roots: RootArgs) -> Result<ScanReport, String> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // Before the first read of Desktop, Documents, or Downloads, say why
+    // macOS may ask for permission (once per machine).
+    if Os::current() == Os::MacOs && reads_protected(&setup.home, &scan_roots, &setup.excludes) {
+        let state_home = std::env::var_os("XDG_STATE_HOME");
+        let marker = notice_marker(&setup.home, state_home.as_deref());
+        // Only a terminal counts as shown: a piped or scripted run's stderr
+        // may never be read, so it leaves the marker alone.
+        if !std::io::stderr().is_terminal() {
+            if !marker.exists() {
+                eprintln!("{PERMISSION_NOTICE}");
+            }
+        } else if let Some(notice) = notice_once(&marker) {
+            eprintln!("{notice}");
+        }
+    }
     let config = &setup.config;
     let mut report = scan_all(&scan_roots, &setup.excludes, Some(config.large_file_min));
     let downloads = setup.home.join("Downloads");
@@ -256,7 +275,7 @@ fn scan(setup: &Setup, roots: RootArgs) -> Result<ScanReport, String> {
     // The config's app caches come first, so their owner wins over the one
     // a folder name points to.
     let mut app_locations = setup.config.app_caches.clone();
-    let (found, unreadable_root) = app_caches_in(&app_cache_root(&setup.home, Os::current(), &env));
+    let (found, skipped_root) = app_caches_in(&app_cache_root(&setup.home, Os::current(), &env));
     app_locations.extend(found);
     let mut app_caches = find_app_caches(
         &app_locations,
@@ -264,7 +283,7 @@ fn scan(setup: &Setup, roots: RootArgs) -> Result<ScanReport, String> {
         &tool_cache_locations,
         &running,
     );
-    app_caches.unreadable += unreadable_root;
+    app_caches.merge(skipped_root);
     let mut cache_folders = folders(&tool_caches);
     cache_folders.extend(folders(&app_caches));
     report.drop_inside_caches(&cache_folders);
@@ -283,6 +302,41 @@ fn days_ago(days: u64) -> SystemTime {
     SystemTime::now()
         .checked_sub(Duration::from_hours(days.saturating_mul(24)))
         .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// The candidates on stdout, then the unreadable note on stderr.
+fn print_human(report: &ScanReport) {
+    print!("{}", render_human(report));
+    print_unreadable_note(report);
+}
+
+/// macOS only: lists the folders macOS refused. In a terminal, also offers
+/// to open Full Disk Access in System Settings and to rescan.
+fn ask_for_access(setup: &Setup, roots: &RootArgs, report: &ScanReport) -> Result<(), String> {
+    let Some(list) = render_denied(&report.denied) else {
+        return Ok(());
+    };
+    print!("{list}");
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return Ok(());
+    }
+    let mut rescan = || match scan(setup, roots) {
+        Ok(again) => {
+            print_human(&again);
+            again.denied
+        }
+        Err(why) => {
+            eprintln!("disk-cleanup: {why}");
+            report.denied.clone()
+        }
+    };
+    offer_access(
+        &mut std::io::stdin().lock(),
+        &mut std::io::stdout(),
+        &mut open_full_disk_access,
+        &mut rescan,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// The unreadable note goes on stderr, so `--json` output stays valid JSON.

@@ -24,14 +24,19 @@ pub fn root(home: &Path, os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> Path
 /// name points to (see [`owners_from_name`]). Files and symlinks aren't app
 /// caches.
 ///
-/// Returns the app caches, by path, and 1 when `root` exists but can't be
-/// read (else 0). A missing `root` holds none. Changes nothing on disk.
+/// Returns the app caches, by path, and a report with no candidates that
+/// counts `root` as skipped when it exists but can't be read. A missing
+/// `root` holds none. Changes nothing on disk.
 #[must_use]
-pub fn in_folder(root: &Path) -> (Vec<CacheLocation>, usize) {
+pub fn in_folder(root: &Path) -> (Vec<CacheLocation>, ScanReport) {
+    let mut skipped = ScanReport::default();
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return (Vec::new(), 0),
-        Err(_) => return (Vec::new(), 1),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (Vec::new(), skipped),
+        Err(e) => {
+            skipped.skip(root, &e);
+            return (Vec::new(), skipped);
+        }
     };
     let mut caches: Vec<CacheLocation> = entries
         .flatten()
@@ -46,7 +51,7 @@ pub fn in_folder(root: &Path) -> (Vec<CacheLocation>, usize) {
         })
         .collect();
     caches.sort_by(|a, b| a.path.cmp(&b.path));
-    (caches, 0)
+    (caches, skipped)
 }
 
 /// The owner names an app cache folder's name points to. On macOS the name
@@ -118,6 +123,8 @@ mod tests {
     #[test]
     fn a_missing_root_holds_nothing() {
         let dir = tempfile::TempDir::new().unwrap();
-        assert_eq!(in_folder(&dir.path().join("none")), (Vec::new(), 0));
+        let (found, skipped) = in_folder(&dir.path().join("none"));
+        assert_eq!(found, Vec::new());
+        assert_eq!(skipped.unreadable, 0);
     }
 }

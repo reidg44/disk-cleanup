@@ -253,7 +253,7 @@ fn scan_lists_large_files_and_unopened_downloads_from_the_config_thresholds() {
         String::from_utf8_lossy(&out.stderr)
     );
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let mut found: Vec<(String, String)> = json
+    let mut found: Vec<(String, String)> = json["candidates"]
         .as_array()
         .unwrap()
         .iter()
@@ -288,7 +288,7 @@ fn default_thresholds_skip_ordinary_files() {
     age_file(&home.join("Downloads/old.dmg"), 120);
     let out = run(&home, &["scan", "--json"], &[]);
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(json, serde_json::json!([]));
+    assert_eq!(json, serde_json::json!({"candidates": [], "skipped": []}));
 }
 
 #[test]
@@ -316,7 +316,7 @@ fn a_large_file_inside_a_tool_cache_is_not_listed_twice() {
     write_file(&home.join(".made-up-cache/blob.bin"), 300_000);
     let out = run(&home, &["scan", "--json"], &[]);
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let kinds: Vec<&str> = json
+    let kinds: Vec<&str> = json["candidates"]
         .as_array()
         .unwrap()
         .iter()

@@ -150,17 +150,29 @@ pub(crate) fn candidates(count: usize) -> String {
     plural(count, "candidate", "candidates")
 }
 
-fn plural(count: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// The candidates as a JSON array of `{clutter_kind, path, reclaimable_size}`.
+/// The scan as JSON: `{"candidates": [...], "skipped": [...]}`. Each
+/// candidate has `clutter_kind`, `path`, `reclaimable_size`, `in_use`, and
+/// `owners` when it has any; `skipped` lists the folders the OS refused to
+/// let the scan read.
 ///
 /// # Panics
 /// Never in practice: candidates hold only strings and integers.
 #[must_use]
 pub fn render_json(report: &ScanReport) -> String {
-    serde_json::to_string_pretty(&report.candidates).expect("candidates serialize")
+    let skipped: Vec<String> = report
+        .denied
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let json = serde_json::json!({
+        "candidates": report.candidates,
+        "skipped": skipped,
+    });
+    serde_json::to_string_pretty(&json).expect("candidates serialize")
 }
 
 /// One line telling the user how many folders the scan couldn't read.

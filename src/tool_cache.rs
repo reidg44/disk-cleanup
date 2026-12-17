@@ -163,16 +163,17 @@ pub(crate) fn find_caches(
         kept.push(path);
         // Skip a folder the OS won't let us read (macOS privacy protection):
         // nothing in it can be measured.
-        if fs::read_dir(path).is_err() {
-            report.unreadable += 1;
+        if let Err(e) = fs::read_dir(path) {
+            report.skip(path, &e);
             continue;
         }
         let measured = reclaimable::measure(path);
-        report.unreadable += measured.unreadable;
+        let reclaimable_size = measured.reclaimable_size;
+        report.add_skipped(measured);
         report.candidates.push(Candidate {
             clutter_kind,
             path: path.to_path_buf(),
-            reclaimable_size: measured.reclaimable_size,
+            reclaimable_size,
             owners: cache.owners.clone(),
             in_use: owner_check.any_running(&cache.owners),
         });

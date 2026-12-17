@@ -43,8 +43,8 @@ fn mac_home() -> (TempDir, PathBuf) {
 }
 
 fn mac_locations(home: &Path) -> Vec<CacheLocation> {
-    let (found, unreadable) = app_caches_in(&app_cache_root(home, Os::MacOs, &|_| None));
-    assert_eq!(unreadable, 0);
+    let (found, skipped) = app_caches_in(&app_cache_root(home, Os::MacOs, &|_| None));
+    assert_eq!(skipped.unreadable, 0);
     found
 }
 
@@ -84,7 +84,7 @@ fn linux_app_caches_live_in_xdg_cache_home() {
     write_file(&home.join("xc/spotify/data"), 10);
     let xdg = home.join("xc");
     let env = |k: &str| (k == "XDG_CACHE_HOME").then(|| xdg.clone().into_os_string());
-    let (found, _) = app_caches_in(&app_cache_root(&home, Os::Linux, &env));
+    let (found, _skipped) = app_caches_in(&app_cache_root(&home, Os::Linux, &env));
     assert_eq!(
         found,
         vec![CacheLocation::new(home.join("xc/spotify"), &["spotify"])]
@@ -241,7 +241,7 @@ fn scan_json_names_app_caches() {
     let (_dir, home, found) = home_with_app_caches();
     let out = run(&home, &["scan", "--json"], &[]);
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let entry = json
+    let entry = json["candidates"]
         .as_array()
         .unwrap()
         .iter()

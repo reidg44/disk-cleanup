@@ -11,6 +11,7 @@ mod exclude;
 mod history;
 mod large_file;
 mod owner;
+mod permission;
 mod picker;
 mod plan;
 mod reclaimable;
@@ -29,6 +30,10 @@ pub use large_file::{
     find_unopened_downloads,
 };
 pub use owner::{OwnerCheck, RunningProcesses};
+pub use permission::{
+    FULL_DISK_ACCESS_URL, NOTICE as PERMISSION_NOTICE, notice_marker, notice_once, offer_access,
+    open_full_disk_access, reads_protected, render_denied,
+};
 pub use picker::{Picker, Refusal, Row, run_picker};
 pub use plan::{TrashOutcome, TrashPlan, plan, trash_candidates};
 pub use report::{render_dry_run, render_human, render_json, render_outcome, unreadable_note};

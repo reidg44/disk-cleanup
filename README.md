@@ -11,7 +11,7 @@ files; `clean` lets you pick which to move to the Trash.
 ```bash
 disk-cleanup scan                  # build artifacts under your home folder, and tool caches
 disk-cleanup scan --root ~/code    # scan another folder for this run
-disk-cleanup scan --json           # the same candidates as JSON
+disk-cleanup scan --json           # {"candidates": [...], "skipped": [denied folders]}
 disk-cleanup clean                 # pick what to trash (in a terminal)
 disk-cleanup clean --no-picker     # dry run: what --trash would move
 disk-cleanup clean --trash         # skip the picker, trash what would be pre-ticked
@@ -49,6 +49,15 @@ on Linux. An app cache whose owner runs is in use, like a tool cache. App
 caches are never pre-ticked and `--trash` never moves them, because clearing
 one can log you out of its app. Folders macOS won't let the scan read are
 skipped and counted.
+
+On macOS, Desktop, Documents, and Downloads are protected: the first time a
+scan reaches them in a terminal, `scan` prints one line saying macOS may ask
+to let your terminal open them. Folders macOS still refuses (Full Disk Access)
+are listed after the results, five at a time with "and N more". In a terminal,
+`scan` then offers to open System Settings at Privacy & Security > Full Disk
+Access and to rescan. A terminal gets Full Disk Access only after you quit and
+reopen it. Piped, or with `--json`, it never asks; the folders go in the output
+(`skipped` in JSON).
 
 `scan` changes nothing on disk. Its search for build artifacts never enters
 `~/Library`, the Trash, or cloud-sync folders, and it never follows symlinks.

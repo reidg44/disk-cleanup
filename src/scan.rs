@@ -102,9 +102,28 @@ pub struct ScanReport {
     pub candidates: Vec<Candidate>,
     /// Folders the scan couldn't read and skipped.
     pub unreadable: usize,
+    /// Denied folders: skipped folders the OS refused to let the scan read
+    /// (macOS privacy protection, `EPERM`), as opposed to ones whose own
+    /// permissions shut the user out (`EACCES`). They count in
+    /// [`ScanReport::unreadable`] too.
+    pub denied: Vec<PathBuf>,
 }
 
 impl ScanReport {
+    /// Records `dir` as skipped because reading it failed with `error`.
+    pub(crate) fn skip(&mut self, dir: &Path, error: &io::Error) {
+        self.unreadable += 1;
+        if is_os_refusal(error) {
+            self.denied.push(dir.to_path_buf());
+        }
+    }
+
+    /// Adds what measuring a candidate couldn't read.
+    pub(crate) fn add_skipped(&mut self, measured: reclaimable::Measurement) {
+        self.unreadable += measured.unreadable;
+        self.denied.extend(measured.denied);
+    }
+
     /// Drops build artifacts and large files inside any of `folders` (tool
     /// caches and app caches), so no space is counted twice and nothing
     /// inside an in-use cache is picked.
@@ -124,6 +143,9 @@ impl ScanReport {
             }
         }
         self.unreadable += other.unreadable;
+        self.denied.extend(other.denied);
+        self.denied.sort();
+        self.denied.dedup();
         sort_largest_first(&mut self.candidates);
     }
 
@@ -132,6 +154,17 @@ impl ScanReport {
     pub fn total_reclaimable_size(&self) -> u64 {
         total_reclaimable_size(&self.candidates)
     }
+}
+
+/// `EPERM`, which macOS returns when privacy protection (Full Disk Access,
+/// the Desktop and Documents prompts) refuses a read. A folder whose own
+/// permissions shut the user out fails with `EACCES` instead.
+const EPERM: i32 = 1;
+
+/// Whether `error` is the OS refusing access (`EPERM`) rather than the
+/// folder's own permissions or anything else.
+pub(crate) fn is_os_refusal(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(EPERM)
 }
 
 /// Sum of the reclaimable sizes of `candidates`.
@@ -197,6 +230,7 @@ pub fn scan_all(
         let found = walk(root, excludes, large_file_min);
         report.candidates.extend(found.candidates);
         report.unreadable += found.unreadable;
+        report.denied.extend(found.denied);
     }
     sort_largest_first(&mut report.candidates);
     report
@@ -218,11 +252,12 @@ fn walk(scan_root: &Path, excludes: &Excludes, large_file_min: Option<u64>) -> S
     walk_tree(scan_root, excludes, |found, report| match found {
         Found::BuildArtifact(path) => {
             let measured = reclaimable::measure(&path);
-            report.unreadable += measured.unreadable;
+            let reclaimable_size = measured.reclaimable_size;
+            report.add_skipped(measured);
             report.candidates.push(Candidate {
                 clutter_kind: ClutterKind::BuildArtifact,
                 path,
-                reclaimable_size: measured.reclaimable_size,
+                reclaimable_size,
                 owners: Vec::new(),
                 in_use: false,
             });
@@ -265,8 +300,8 @@ pub(crate) fn walk_tree(
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if dir == root && e.kind() == io::ErrorKind::NotFound => break,
-            Err(_) => {
-                report.unreadable += 1;
+            Err(e) => {
+                report.skip(&dir, &e);
                 continue;
             }
         };

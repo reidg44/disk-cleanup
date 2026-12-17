@@ -36,6 +36,8 @@ artifacts, clutter). It deletes user files, so safety comes first.
   bundle ids; `OwnerCheck`, faked in tests); `src/trash.rs` is
   the only code that moves anything
   (ADR 0003); `src/history.rs` writes `history.jsonl`;
+  `src/permission.rs` is the macOS permission notice, the denied-folder
+  list, and the Full Disk Access offer (line-based, unit-tested);
   `src/reclaimable.rs` measures reclaimable size; `src/report.rs` renders
   human/JSON output; `src/main.rs` is the clap CLI.
 - Integration tests live in `tests/`, with shared helpers in `tests/common/`.
@@ -57,6 +59,9 @@ artifacts, clutter). It deletes user files, so safety comes first.
   `XDG_*_HOME` and `TOOL_CACHE_VARS` variables so no real config, Trash,
   history, or tool cache leaks in. A new tool-cache env var goes in
   `TOOL_CACHE_VARS` (a unit test fails otherwise).
+- A denied folder is `EPERM` only (`scan::is_os_refusal`). `chmod 000`
+  gives `EACCES`, so CLI tests fake macOS privacy protection with
+  `tests/common::run_denying` (`sandbox-exec`).
 - Never assume an owner isn't running in a CLI test: `cargo` runs the tests
   and this machine runs `npm` and `bun` all day. CLI tests use config-added
   tool caches with made-up owners; built-in ones go through a fake

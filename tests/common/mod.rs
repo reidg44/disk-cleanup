@@ -17,8 +17,31 @@ pub fn write_file(path: &Path, len: usize) {
 #[allow(dead_code)] // Not every test binary runs the CLI.
 pub fn run(home: &Path, args: &[&str], env: &[(&str, &Path)]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_disk-cleanup"));
-    cmd.args(args)
-        .env("HOME", home)
+    cmd.args(args);
+    run_command(cmd, home, env)
+}
+
+/// [`run`] under macOS's `sandbox-exec`, refusing every read inside
+/// `denied` with `EPERM`, as macOS privacy protection does.
+#[allow(dead_code)] // Only the permission tests need it.
+pub fn run_denying(home: &Path, denied: &[&Path], args: &[&str]) -> Output {
+    let mut rules = String::new();
+    for path in denied {
+        rules.push_str(" (subpath \"");
+        rules.push_str(&path.display().to_string());
+        rules.push_str("\")");
+    }
+    let profile = format!("(version 1)(allow default)(deny file-read*{rules})");
+    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    cmd.args(["-p", &profile, env!("CARGO_BIN_EXE_disk-cleanup")])
+        .args(args);
+    run_command(cmd, home, &[])
+}
+
+/// Runs `cmd` with `HOME` at `home` and `env`, after clearing the variables
+/// that would reach real config, Trash, history, or tool caches.
+fn run_command(mut cmd: Command, home: &Path, env: &[(&str, &Path)]) -> Output {
+    cmd.env("HOME", home)
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_STATE_HOME");

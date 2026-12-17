@@ -2,10 +2,9 @@
 
 ## Resume here
 
-No `ready-for-agent` ticket is open. Next: #9 (macOS permission for
-protected folders, `ready-for-human`), then whatever is left under the v1
-parent #1. Run `gh issue view 9` first, or `backlog-grooming` to shape new
-tickets.
+No open slice tickets under the v1 parent #1. Next: decide what v1 still
+needs (`backlog-grooming` against #1), or pick a follow-up from the notes
+below with `new-ticket`.
 
 ## Where things stand
 
@@ -29,6 +28,14 @@ tickets.
   terminal, or with `--no-picker`, it's a dry run; `--trash` trashes the
   pre-tickable set (never an app cache or large file). Both trash paths go
   through `trash_and_report` in `src/main.rs`.
+- macOS permission (`src/permission.rs`): before a scan first reaches
+  Desktop, Documents, or Downloads in a terminal, one notice line on stderr
+  (marker `permission-notice-shown` in the state folder; piped runs print it
+  but leave no marker). Denied folders (`EPERM` only, `ScanReport::denied`)
+  are listed after `scan`'s results, five then "and N more"; in a terminal
+  `scan` offers to open Full Disk Access (`open` with
+  `FULL_DISK_ACCESS_URL`) and to rescan (a full rescan). `scan --json` is
+  `{"candidates": [...], "skipped": [...]}` on every OS.
 - Large-file thresholds: config `large_file_min` (1 GB), `stale_download_min`
   (100 MB), `stale_download_days` (90). Sizes take bytes or `"500 MB"`
   (decimal units). The threshold compares reclaimable size, so a hardlinked
@@ -50,6 +57,13 @@ tickets.
   written; add its `label`, `group_title`, `ticked_by_all`, and `is_cache` in
   `src/scan.rs`.
 - The picker is line-based, not raw mode: Esc works only as Esc then Enter.
+- `clean` prints the permission notice too (it shares `scan()`), but not the
+  denied list or the Full Disk Access offer; it keeps the unreadable note.
+- A terminal gets Full Disk Access only after it is quit and reopened, so the
+  in-process rescan rarely helps after granting FDA.
+- Driving the CLI under `script` with piped input: keep stdin open
+  (`(printf 'y\n'; sleep 30) | script ...`) or `script` closes the pty and
+  kills a slow step such as the rescan.
 - Open questions from #8's review: macOS may not update atime on open, so
   "unopened" may miss some files (Spotlight's last-used date is an
   alternative); `--root` still checks `~/Downloads`.
