@@ -2,8 +2,8 @@
 
 ## Resume here
 
-v1 (#1) is done. No ticket is ready for an agent; #12 and #13 are untriaged
-(run backlog-grooming to shape them). Untriaged:
+v1 (#1) is done. Next ticket: #12 (Linux: map app-cache folder names to
+process names). A full-screen TUI picker is being planned as a wayfinder map. Untriaged:
 #12 (Linux app-cache owner names), #13 (atime on macOS).
 
 ## Where things stand
