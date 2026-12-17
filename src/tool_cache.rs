@@ -24,17 +24,18 @@ pub const TOOL_CACHE_VARS: &[&str] = &[
     "XDG_CACHE_HOME",
 ];
 
-/// Where a tool cache lives and the process names of its owner.
+/// Where a tool cache or app cache lives and the names of its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolCache {
+pub struct CacheLocation {
     /// The cache folder, trashed as a whole.
     pub path: PathBuf,
-    /// Process names of the owner. The cache is in use while any one runs.
+    /// Names of the owner: process names, or for an app its name or bundle
+    /// id. The cache is in use while any one runs.
     pub owners: Vec<String>,
 }
 
-impl ToolCache {
-    /// A tool cache at `path` owned by processes named `owners`.
+impl CacheLocation {
+    /// A cache at `path` whose owner goes by any of `owners`.
     #[must_use]
     pub fn new(path: PathBuf, owners: &[&str]) -> Self {
         Self {
@@ -70,13 +71,10 @@ impl Os {
 /// environment variable; a tool's own variable moves its cache when it holds
 /// an absolute path, as the tool itself does.
 #[must_use]
-pub fn known(home: &Path, os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> Vec<ToolCache> {
-    let var = |name: &str| env(name).map(PathBuf::from).filter(|p| p.is_absolute());
+pub fn known(home: &Path, os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> Vec<CacheLocation> {
+    let var = |name: &str| absolute_var(env, name);
     let xdg_cache = var("XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache"));
-    let os_cache = match os {
-        Os::MacOs => home.join("Library/Caches"),
-        Os::Linux => xdg_cache.clone(),
-    };
+    let os_cache = os_cache_dir(home, os, env);
     let cargo_home = var("CARGO_HOME").unwrap_or_else(|| home.join(".cargo"));
     // bun keeps its cache under $XDG_CACHE_HOME when that is set.
     let bun_install = var("XDG_CACHE_HOME")
@@ -87,27 +85,42 @@ pub fn known(home: &Path, os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> Vec
         .or_else(|| var("NPM_CONFIG_CACHE"))
         .unwrap_or_else(|| home.join(".npm"));
     vec![
-        ToolCache::new(cargo_home.join("registry"), &["cargo"]),
-        ToolCache::new(cargo_home.join("git"), &["cargo"]),
-        ToolCache::new(
+        CacheLocation::new(cargo_home.join("registry"), &["cargo"]),
+        CacheLocation::new(cargo_home.join("git"), &["cargo"]),
+        CacheLocation::new(
             var("HOMEBREW_CACHE").unwrap_or_else(|| os_cache.join("Homebrew")),
             &["brew"],
         ),
         // uv uses ~/.cache on macOS too.
-        ToolCache::new(
+        CacheLocation::new(
             var("UV_CACHE_DIR").unwrap_or_else(|| xdg_cache.join("uv")),
             &["uv", "uvx"],
         ),
-        ToolCache::new(
+        CacheLocation::new(
             var("PIP_CACHE_DIR").unwrap_or_else(|| os_cache.join("pip")),
             &["pip"],
         ),
-        ToolCache::new(
+        CacheLocation::new(
             var("BUN_INSTALL_CACHE_DIR").unwrap_or_else(|| bun_install.join("install/cache")),
             &["bun", "bunx"],
         ),
-        ToolCache::new(npm_cache.join("_cacache"), &["npm", "npx"]),
+        CacheLocation::new(npm_cache.join("_cacache"), &["npm", "npx"]),
     ]
+}
+
+/// The system's per-user cache folder: `~/Library/Caches` on macOS,
+/// `$XDG_CACHE_HOME` (when absolute) or `~/.cache` on Linux.
+#[must_use]
+pub fn os_cache_dir(home: &Path, os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
+    match os {
+        Os::MacOs => home.join("Library/Caches"),
+        Os::Linux => absolute_var(env, "XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache")),
+    }
+}
+
+/// The variable `name` as a path, when it holds an absolute one.
+fn absolute_var(env: &dyn Fn(&str) -> Option<OsString>, name: &str) -> Option<PathBuf> {
+    env(name).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 /// Measures each tool cache in `caches` that exists as a real folder, and
@@ -115,15 +128,28 @@ pub fn known(home: &Path, os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> Vec
 ///
 /// Skips, without a word: a location that doesn't exist or isn't a folder
 /// (a symlink included), one inside `excludes`, and one that overlaps a cache
-/// listed earlier (so nothing is counted twice). Changes nothing on disk.
+/// listed earlier (so nothing is counted twice). A folder that can't be read
+/// is skipped and counted as unreadable. Changes nothing on disk.
 #[must_use]
 pub fn find(
-    caches: &[ToolCache],
+    caches: &[CacheLocation],
     excludes: &[PathBuf],
     owner_check: &dyn OwnerCheck,
 ) -> ScanReport {
+    find_caches(ClutterKind::ToolCache, caches, excludes, &[], owner_check)
+}
+
+/// [`find`] for any cache clutter kind. A cache that overlaps one of
+/// `already_found` (another clutter kind's caches) is skipped too.
+pub(crate) fn find_caches(
+    clutter_kind: ClutterKind,
+    caches: &[CacheLocation],
+    excludes: &[PathBuf],
+    already_found: &[PathBuf],
+    owner_check: &dyn OwnerCheck,
+) -> ScanReport {
     let mut report = ScanReport::default();
-    let mut kept: Vec<&Path> = Vec::new();
+    let mut kept: Vec<&Path> = already_found.iter().map(PathBuf::as_path).collect();
     for cache in caches {
         let path = cache.path.as_path();
         let is_folder = fs::symlink_metadata(path).is_ok_and(|m| m.is_dir());
@@ -135,10 +161,16 @@ pub fn find(
             continue;
         }
         kept.push(path);
+        // Skip a folder the OS won't let us read (macOS privacy protection):
+        // nothing in it can be measured.
+        if fs::read_dir(path).is_err() {
+            report.unreadable += 1;
+            continue;
+        }
         let measured = reclaimable::measure(path);
         report.unreadable += measured.unreadable;
         report.candidates.push(Candidate {
-            clutter_kind: ClutterKind::ToolCache,
+            clutter_kind,
             path: path.to_path_buf(),
             reclaimable_size: measured.reclaimable_size,
             owners: cache.owners.clone(),
@@ -155,7 +187,7 @@ mod tests {
 
     use super::*;
 
-    fn paths(caches: &[ToolCache]) -> Vec<String> {
+    fn paths(caches: &[CacheLocation]) -> Vec<String> {
         caches
             .iter()
             .map(|c| c.path.display().to_string())

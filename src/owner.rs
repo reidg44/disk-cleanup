@@ -1,5 +1,5 @@
-//! Owners: whether the tool that writes a tool cache is running right now.
-//! While it is, its cache is in use and is never trashed.
+//! Owners: whether the tool or app that writes a tool cache or app cache is
+//! running right now. While it is, its cache is in use and is never trashed.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -13,26 +13,57 @@ pub trait OwnerCheck {
     fn any_running(&self, names: &[String]) -> bool;
 }
 
-/// A snapshot of the running processes, taken once with `ps`.
+/// A snapshot of the running processes, taken once with `ps` (and on macOS
+/// `lsappinfo`, for running apps).
 #[derive(Debug, Clone)]
 pub struct RunningProcesses {
-    /// Every word of every process's command line up to any `-c`, normalized.
-    /// `None` when `ps` couldn't be read: then every owner counts as running.
+    /// Every word of every process's command line up to any `-c`, plus on
+    /// macOS every running app's name and bundle id, normalized. `None` when
+    /// `ps` couldn't be read: then every owner counts as running.
     words: Option<HashSet<String>>,
 }
 
 impl RunningProcesses {
-    /// Takes a snapshot with `ps -A -ww -o args=`.
+    /// Takes a snapshot with `ps -A -ww -o args=`, and on macOS adds the
+    /// running apps from `lsappinfo list`. If `lsappinfo` fails, the snapshot
+    /// still has every process `ps` saw.
     #[must_use]
     pub fn snapshot() -> Self {
-        let output = Command::new("ps")
-            .args(["-A", "-ww", "-o", "args="])
-            .output();
-        match output {
-            Ok(out) if out.status.success() => {
-                Self::from_command_lines(&String::from_utf8_lossy(&out.stdout))
+        let Some(processes) = run("ps", &["-A", "-ww", "-o", "args="]) else {
+            return Self { words: None };
+        };
+        let mut snapshot = Self::from_command_lines(&processes);
+        if cfg!(target_os = "macos")
+            && let Some(apps) = run("lsappinfo", &["list"])
+        {
+            snapshot.add_app_list(&apps);
+        }
+        snapshot
+    }
+
+    /// Adds the running apps in `lsappinfo list` output: each app's name
+    /// (`1) "Google Chrome" ASN:...`) and bundle id
+    /// (`bundleID="com.google.Chrome"`).
+    fn add_app_list(&mut self, text: &str) {
+        let Some(words) = self.words.as_mut() else {
+            return;
+        };
+        for line in text.lines().map(str::trim) {
+            let quoted = if let Some(rest) = line.strip_prefix("bundleID=\"") {
+                rest
+            } else if let Some((number, rest)) = line.split_once(") \"")
+                && !number.is_empty()
+                && number.chars().all(|c| c.is_ascii_digit())
+            {
+                rest
+            } else {
+                continue;
+            };
+            if let Some((name, _)) = quoted.split_once('"')
+                && !name.is_empty()
+            {
+                words.insert(normalize(name));
             }
-            _ => Self { words: None },
         }
     }
 
@@ -54,15 +85,25 @@ impl RunningProcesses {
     }
 }
 
-/// A process or owner name reduced to compare loosely: the file name, without
-/// a script extension, a `-cli` suffix, or a trailing version. So
-/// `/usr/local/bin/pip3.12` is `pip`, `npm-cli.js` is `npm`, and `brew.rb` is
-/// `brew`.
+/// Runs `program` with `args` and returns its output, or `None` when it
+/// can't run or fails.
+fn run(program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program).args(args).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// A process or owner name reduced to compare loosely: the file name in lower
+/// case, without a script extension, a `-cli` suffix, or a trailing version.
+/// So `/usr/local/bin/pip3.12` is `pip`, `npm-cli.js` is `npm`, `brew.rb` is
+/// `brew`, and `Spotify` is `spotify`.
 #[must_use]
 pub fn normalize(word: &str) -> String {
-    let name = Path::new(word)
-        .file_name()
-        .map_or_else(|| word.to_owned(), |n| n.to_string_lossy().into_owned());
+    let name = Path::new(word).file_name().map_or_else(
+        || word.to_lowercase(),
+        |n| n.to_string_lossy().to_lowercase(),
+    );
     let mut name = name.as_str();
     for ext in [".js", ".cjs", ".mjs", ".sh", ".rb", ".py"] {
         name = name.strip_suffix(ext).unwrap_or(name);
@@ -137,6 +178,41 @@ mod tests {
         assert_eq!(normalize("uv"), "uv");
         assert_eq!(normalize("7z"), "7z");
         assert_eq!(normalize("123"), "123");
+        assert_eq!(
+            normalize("/Applications/Steam.app/Contents/MacOS/Steam"),
+            "steam"
+        );
+        assert_eq!(normalize("com.spotify.Client"), "com.spotify.client");
+    }
+
+    /// Two apps as `lsappinfo list` prints them, trimmed.
+    const APP_LIST: &str = r#" 4) "Google Chrome" ASN:0x0-0xf00f:
+    bundleID="com.google.Chrome"
+    bundle path="/Applications/Google Chrome.app"
+    executable path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+ 5) "universalaccessd" ASN:0x0-0xc00c:
+    bundleID=[ NULL ]
+    pid = 671 token=[sess=100022 pid=671] type="BackgroundOnly" flavor=3
+"#;
+
+    #[test]
+    fn running_apps_match_by_name_or_bundle_id() {
+        let mut ps = RunningProcesses::from_command_lines("/sbin/launchd\n");
+        ps.add_app_list(APP_LIST);
+        assert!(ps.any_running(&names(&["com.google.Chrome"])));
+        assert!(ps.any_running(&names(&["Google Chrome"])));
+        assert!(ps.any_running(&names(&["universalaccessd"])));
+        assert!(!ps.any_running(&names(&["NULL"])));
+        assert!(!ps.any_running(&names(&["BackgroundOnly"])));
+        assert!(!ps.any_running(&names(&["com.spotify.client"])));
+    }
+
+    #[test]
+    fn names_compare_without_case() {
+        let ps =
+            RunningProcesses::from_command_lines("/Applications/Steam.app/Contents/MacOS/Steam\n");
+        assert!(ps.any_running(&names(&["steam"])));
+        assert!(ps.any_running(&names(&["Steam"])));
     }
 
     #[test]

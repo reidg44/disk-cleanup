@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use disk_cleanup::{
-    ClutterKind, Excludes, History, Os, OwnerCheck, ScanReport, ToolCache, TrashError, Trasher,
+    CacheLocation, ClutterKind, Excludes, History, Os, OwnerCheck, ScanReport, TrashError, Trasher,
     find_tool_caches, known_tool_caches, plan, render_dry_run, render_outcome, trash_candidates,
 };
 use tempfile::TempDir;
@@ -48,7 +48,7 @@ fn home_with_caches() -> (TempDir, PathBuf) {
     (dir, home)
 }
 
-fn known(home: &Path) -> Vec<ToolCache> {
+fn known(home: &Path) -> Vec<CacheLocation> {
     known_tool_caches(home, Os::Linux, &|_| None)
 }
 
@@ -99,8 +99,11 @@ fn symlinks_excludes_and_overlaps_are_skipped() {
     write_file(&home.join("real-git/x"), 10);
     std::os::unix::fs::symlink(home.join("real-git"), home.join(".cargo/git")).unwrap();
     let mut caches = known(&home);
-    caches.push(ToolCache::new(home.join(".cargo/registry/cache"), &["x"]));
-    caches.push(ToolCache::new(home.join("extra"), &["x"]));
+    caches.push(CacheLocation::new(
+        home.join(".cargo/registry/cache"),
+        &["x"],
+    ));
+    caches.push(CacheLocation::new(home.join("extra"), &["x"]));
     write_file(&home.join("extra/y"), 10);
     let report = find_tool_caches(&caches, &[home.join(".npm")], &Running(vec![]));
     let paths: Vec<PathBuf> = report.candidates.into_iter().map(|c| c.path).collect();

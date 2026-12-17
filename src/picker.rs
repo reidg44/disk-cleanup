@@ -87,11 +87,12 @@ impl Picker {
         Ok(())
     }
 
-    /// Ticks every rebuildable row that isn't in use, or unticks every row.
-    /// Large files keep their ticks: they are ticked only by number.
+    /// Ticks every build artifact and tool cache that isn't in use, or
+    /// unticks every row. App caches and large files keep their ticks: they
+    /// are ticked only by number.
     pub fn set_all(&mut self, ticked: bool) {
         for row in &mut self.rows {
-            if ticked && !row.candidate.clutter_kind.is_rebuildable() {
+            if ticked && !row.candidate.clutter_kind.ticked_by_all() {
                 continue;
             }
             row.ticked = ticked && !row.candidate.in_use;
@@ -210,7 +211,7 @@ const RESET: &str = "\x1b[0m";
 pub enum Command {
     /// Tick or untick these row numbers, each once, in order.
     Toggle(Vec<usize>),
-    /// Tick every rebuildable row.
+    /// Tick every build artifact and tool cache not in use.
     TickAll,
     /// Untick every row.
     UntickAll,
@@ -221,7 +222,7 @@ pub enum Command {
 }
 
 /// Help shown under the checklist.
-const HELP: &str = "Type row numbers or ranges to tick or untick (1 3 5-8), a = all rebuildable, n = none, Enter = continue, q (or Esc, then Enter) = quit.";
+const HELP: &str = "Type row numbers or ranges to tick or untick (1 3 5-8), a = all build artifacts and tool caches, n = none, Enter = continue, q (or Esc, then Enter) = quit.";
 
 /// Reads one line typed at the picker's prompt. A picker has `rows` rows; a
 /// range is cut off at the last row, so a huge range can't run away.

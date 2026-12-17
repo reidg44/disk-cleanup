@@ -12,7 +12,7 @@ use toml::{Table, Value};
 use crate::large_file::{
     DEFAULT_LARGE_FILE_MIN, DEFAULT_STALE_DOWNLOAD_DAYS, DEFAULT_STALE_DOWNLOAD_MIN,
 };
-use crate::tool_cache::ToolCache;
+use crate::tool_cache::CacheLocation;
 
 /// Every key the config file accepts. Later slices add theirs here.
 const KNOWN_KEYS: &[&str] = &[
@@ -20,6 +20,7 @@ const KNOWN_KEYS: &[&str] = &[
     "excludes",
     "dormant_days",
     "tool_caches",
+    "app_caches",
     "large_file_min",
     "stale_download_min",
     "stale_download_days",
@@ -39,7 +40,10 @@ pub struct Config {
     /// Days a project must go without changes to count as dormant.
     pub dormant_days: u64,
     /// Tool caches added on top of the built-in ones (the `tool_caches` key).
-    pub tool_caches: Vec<ToolCache>,
+    pub tool_caches: Vec<CacheLocation>,
+    /// App caches added on top of the ones in the system's cache location
+    /// (the `app_caches` key).
+    pub app_caches: Vec<CacheLocation>,
     /// Reclaimable size in bytes from which a file under a scan root is a
     /// large file.
     pub large_file_min: u64,
@@ -57,6 +61,7 @@ impl Default for Config {
             excludes: Vec::new(),
             dormant_days: DEFAULT_DORMANT_DAYS,
             tool_caches: Vec::new(),
+            app_caches: Vec::new(),
             large_file_min: DEFAULT_LARGE_FILE_MIN,
             stale_download_min: DEFAULT_STALE_DOWNLOAD_MIN,
             stale_download_days: DEFAULT_STALE_DOWNLOAD_DAYS,
@@ -160,11 +165,21 @@ impl Config {
             .map(|v| positive_integer("dormant_days", v))
             .transpose()?
             .unwrap_or(DEFAULT_DORMANT_DAYS);
-        let tool_caches = table
-            .get("tool_caches")
-            .map(|v| tool_cache_list(v, home))
-            .transpose()?
-            .unwrap_or_default();
+        let caches = |key: &str, example: &str| {
+            table
+                .get(key)
+                .map(|v| cache_list(key, example, v, home))
+                .transpose()
+                .map(Option::unwrap_or_default)
+        };
+        let tool_caches = caches(
+            "tool_caches",
+            "{ path = \"~/.gradle/caches\", owner = \"gradle\" }",
+        )?;
+        let app_caches = caches(
+            "app_caches",
+            "{ path = \"~/Library/Application Support/Slack/Cache\", owner = \"Slack\" }",
+        )?;
         let size = |key: &str, default| table.get(key).map_or(Ok(default), |v| byte_size(key, v));
         let large_file_min = size("large_file_min", DEFAULT_LARGE_FILE_MIN)?;
         let stale_download_min = size("stale_download_min", DEFAULT_STALE_DOWNLOAD_MIN)?;
@@ -178,6 +193,7 @@ impl Config {
             excludes,
             dormant_days,
             tool_caches,
+            app_caches,
             large_file_min,
             stale_download_min,
             stale_download_days,
@@ -231,9 +247,16 @@ fn parse_size(text: &str) -> Option<u64> {
     number.checked_mul(scale)
 }
 
-/// Reads `tool_caches`: a list of `{ path = "...", owner = "..." }` tables.
-fn tool_cache_list(value: &Value, home: &Path) -> Result<Vec<ToolCache>, String> {
-    let expected = "`tool_caches` must be a list like tool_caches = [{ path = \"~/.gradle/caches\", owner = \"gradle\" }]";
+/// Reads `tool_caches` or `app_caches` (`key`): a list of
+/// `{ path = "...", owner = "..." }` tables. `example` is one entry, for the
+/// error message.
+fn cache_list(
+    key: &str,
+    example: &str,
+    value: &Value,
+    home: &Path,
+) -> Result<Vec<CacheLocation>, String> {
+    let expected = format!("`{key}` must be a list like {key} = [{example}]");
     let Value::Array(items) = value else {
         return Err(format!("{expected}, not a {}", value.type_str()));
     };
@@ -243,27 +266,27 @@ fn tool_cache_list(value: &Value, home: &Path) -> Result<Vec<ToolCache>, String>
             let Value::Table(entry) = item else {
                 return Err(format!("{expected}, but it holds a {}", item.type_str()));
             };
-            if let Some(key) = entry.keys().find(|k| *k != "path" && *k != "owner") {
+            if let Some(field) = entry.keys().find(|k| *k != "path" && *k != "owner") {
                 return Err(format!(
-                    "`tool_caches` entries take `path` and `owner`, not `{key}`"
+                    "`{key}` entries take `path` and `owner`, not `{field}`"
                 ));
             }
             let (Some(Value::String(raw)), Some(Value::String(owner))) =
                 (entry.get("path"), entry.get("owner"))
             else {
                 return Err(format!(
-                    "{expected}: each entry needs a `path` and an `owner` (the process name)"
+                    "{expected}: each entry needs a `path` and an `owner` (the process or app name)"
                 ));
             };
             if owner.trim().is_empty() || owner.contains('/') {
                 return Err(format!(
-                    "`tool_caches` owner \"{owner}\" must be a process name, like \"gradle\""
+                    "`{key}` owner \"{owner}\" must be a process or app name, like \"gradle\" or \"Slack\""
                 ));
             }
             let path = expand_path(raw, home).ok_or_else(|| {
-                format!("`tool_caches` holds \"{raw}\"; paths must be absolute or start with ~/")
+                format!("`{key}` holds \"{raw}\"; paths must be absolute or start with ~/")
             })?;
-            Ok(ToolCache::new(path, &[owner.trim()]))
+            Ok(CacheLocation::new(path, &[owner.trim()]))
         })
         .collect()
 }
@@ -376,7 +399,7 @@ mod tests {
             parse("tool_caches = [{ path = \"~/.gradle/caches\", owner = \"gradle\" }]").unwrap();
         assert_eq!(
             config.tool_caches,
-            vec![ToolCache::new(
+            vec![CacheLocation::new(
                 PathBuf::from("/home/u/.gradle/caches"),
                 &["gradle"]
             )]
@@ -393,11 +416,41 @@ mod tests {
             ),
             (
                 "tool_caches = [{ path = \"~/x\", owner = \"/bin/y\" }]",
-                "process name",
+                "process or app name",
             ),
             (
                 "tool_caches = [{ path = \"~/x\", owner = \"y\", size = 1 }]",
                 "not `size`",
+            ),
+        ] {
+            let err = parse(bad).unwrap_err();
+            assert!(err.contains(says), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn app_caches_take_a_path_and_an_owner() {
+        let config = parse(
+            "app_caches = [{ path = \"~/Library/Application Support/Slack/Cache\", owner = \"Slack\" }]",
+        )
+        .unwrap();
+        assert_eq!(
+            config.app_caches,
+            vec![CacheLocation::new(
+                PathBuf::from("/home/u/Library/Application Support/Slack/Cache"),
+                &["Slack"]
+            )]
+        );
+        assert_eq!(config.tool_caches, Vec::new());
+        for (bad, says) in [
+            ("app_caches = \"~/x\"", "`app_caches` must be a list like"),
+            (
+                "app_caches = [{ path = \"~/x\", owner = \"/A.app\" }]",
+                "`app_caches` owner",
+            ),
+            (
+                "app_caches = [{ path = \"~/x\", owner = \"y\", size = 1 }]",
+                "`app_caches` entries take",
             ),
         ] {
             let err = parse(bad).unwrap_err();
@@ -461,7 +514,7 @@ mod tests {
         let err = parse("dormant = 3").unwrap_err();
         assert!(
             err.contains("`dormant`")
-                && err.contains("`roots`, `excludes`, `dormant_days`, `tool_caches`, `large_file_min`, `stale_download_min`, `stale_download_days`"),
+                && err.contains("`roots`, `excludes`, `dormant_days`, `tool_caches`, `app_caches`, `large_file_min`, `stale_download_min`, `stale_download_days`"),
             "{err}"
         );
     }

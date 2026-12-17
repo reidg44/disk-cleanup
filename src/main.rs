@@ -8,9 +8,10 @@ use std::time::{Duration, SystemTime};
 use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
     Candidate, Config, Excludes, History, IfMissing, Os, Picker, RunningProcesses, ScanReport,
-    SystemTrash, default_config_path, default_history_path, find_tool_caches,
-    find_unopened_downloads, known_tool_caches, plan, render_dry_run, render_human, render_json,
-    render_outcome, run_picker, scan_all, trash_candidates, unreadable_note,
+    SystemTrash, app_cache_root, app_caches_in, default_config_path, default_history_path,
+    find_app_caches, find_tool_caches, find_unopened_downloads, known_tool_caches, plan,
+    render_dry_run, render_human, render_json, render_outcome, run_picker, scan_all,
+    trash_candidates, unreadable_note,
 };
 
 /// Find and reclaim disk space from caches, build artifacts, and other clutter.
@@ -201,9 +202,10 @@ fn trash_and_report(setup: &Setup, candidates: Vec<Candidate>) -> ExitCode {
 }
 
 /// Scans the chosen roots for build artifacts and large files, `~/Downloads`
-/// for unopened downloads, and the known locations (plus the config's) for tool
+/// for unopened downloads, the known locations (plus the config's) for tool
+/// caches, and the system's cache location (plus the config's) for app
 /// caches. `--root` wins over the config's roots, which win over the home
-/// folder; it doesn't change where tool caches or downloads are.
+/// folder; it doesn't change where caches or downloads are.
 fn scan(setup: &Setup, roots: RootArgs) -> Result<ScanReport, String> {
     let (scan_roots, from_config) = match (roots.scan_roots, &setup.config.scan_roots) {
         (flags, _) if !flags.is_empty() => (flags, false),
@@ -235,25 +237,45 @@ fn scan(setup: &Setup, roots: RootArgs) -> Result<ScanReport, String> {
         config.stale_download_min,
         days_ago(config.stale_download_days),
     ));
-    let mut caches = known_tool_caches(&setup.home, Os::current(), &|name| std::env::var_os(name));
+    let env = |name: &str| std::env::var_os(name);
+    let mut caches = known_tool_caches(&setup.home, Os::current(), &env);
     caches.extend(setup.config.tool_caches.iter().cloned());
     // Only the config's excludes apply: the built-in ones (~/Library) hold
-    // known tool caches on macOS.
+    // known tool caches and app caches on macOS.
     let config_excludes: Vec<PathBuf> = setup
         .config
         .excludes
         .iter()
         .map(|e| e.canonicalize().unwrap_or_else(|_| e.clone()))
         .collect();
-    let tool_caches = find_tool_caches(&caches, &config_excludes, &RunningProcesses::snapshot());
-    let cache_folders: Vec<PathBuf> = tool_caches
-        .candidates
-        .iter()
-        .map(|c| c.path.clone())
-        .collect();
-    report.drop_inside_tool_caches(&cache_folders);
+    let running = RunningProcesses::snapshot();
+    let tool_caches = find_tool_caches(&caches, &config_excludes, &running);
+    // App caches skip every tool cache location, found or not: one the tool
+    // cache pass couldn't read is already counted as unreadable.
+    let tool_cache_locations: Vec<PathBuf> = caches.iter().map(|c| c.path.clone()).collect();
+    // The config's app caches come first, so their owner wins over the one
+    // a folder name points to.
+    let mut app_locations = setup.config.app_caches.clone();
+    let (found, unreadable_root) = app_caches_in(&app_cache_root(&setup.home, Os::current(), &env));
+    app_locations.extend(found);
+    let mut app_caches = find_app_caches(
+        &app_locations,
+        &config_excludes,
+        &tool_cache_locations,
+        &running,
+    );
+    app_caches.unreadable += unreadable_root;
+    let mut cache_folders = folders(&tool_caches);
+    cache_folders.extend(folders(&app_caches));
+    report.drop_inside_caches(&cache_folders);
     report.merge(tool_caches);
+    report.merge(app_caches);
     Ok(report)
+}
+
+/// The paths of `report`'s candidates.
+fn folders(report: &ScanReport) -> Vec<PathBuf> {
+    report.candidates.iter().map(|c| c.path.clone()).collect()
 }
 
 /// The time `days` days ago (the epoch, if that's before it).

@@ -38,12 +38,18 @@ pub fn render_dry_run(plan: &TrashPlan, dormant_days: u64) -> String {
         candidates(plan.to_trash.len()),
         human_size(plan.total_reclaimable_size())
     );
-    let in_use = plan.left_out.iter().filter(|c| c.in_use).count();
-    let active = plan
+    let count = |kind: ClutterKind| {
+        plan.left_out
+            .iter()
+            .filter(|c| c.clutter_kind == kind)
+            .count()
+    };
+    let in_use = plan
         .left_out
         .iter()
-        .filter(|c| c.clutter_kind == ClutterKind::BuildArtifact)
+        .filter(|c| c.in_use && c.clutter_kind == ClutterKind::ToolCache)
         .count();
+    let active = count(ClutterKind::BuildArtifact);
     if active > 0 {
         let _ = writeln!(
             out,
@@ -59,11 +65,16 @@ pub fn render_dry_run(plan: &TrashPlan, dormant_days: u64) -> String {
             if in_use == 1 { "its" } else { "their" }
         );
     }
-    let large = plan
-        .left_out
-        .iter()
-        .filter(|c| c.clutter_kind == ClutterKind::LargeFile)
-        .count();
+    let apps = count(ClutterKind::AppCache);
+    if apps > 0 {
+        let _ = writeln!(
+            out,
+            "Left out {}: clearing one can log you out of its app, so only the picker trashes {}.",
+            plural(apps, "app cache", "app caches"),
+            if apps == 1 { "it" } else { "them" }
+        );
+    }
+    let large = count(ClutterKind::LargeFile);
     if large > 0 {
         let _ = writeln!(
             out,

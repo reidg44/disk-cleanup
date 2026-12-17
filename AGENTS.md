@@ -29,8 +29,11 @@ artifacts, clutter). It deletes user files, so safety comes first.
   `src/plan.rs` picks what `clean --trash` trashes (`src/dormant.rs` decides
   dormant projects); `src/picker.rs` is the picker's state and line-based
   prompt (no terminal needed, so it is unit-tested); `src/tool_cache.rs`
-  finds tool caches at known locations and `src/owner.rs` decides whether
-  their owner is running (`OwnerCheck`, faked in tests); `src/trash.rs` is
+  finds tool caches at known locations and holds the shared cache finder
+  (`CacheLocation`, `find_caches`); `src/app_cache.rs` lists app caches, one
+  per folder in the OS cache location; `src/owner.rs` decides whether
+  their owner is running (`ps`, plus `lsappinfo` on macOS for app names and
+  bundle ids; `OwnerCheck`, faked in tests); `src/trash.rs` is
   the only code that moves anything
   (ADR 0003); `src/history.rs` writes `history.jsonl`;
   `src/reclaimable.rs` measures reclaimable size; `src/report.rs` renders

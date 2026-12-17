@@ -21,6 +21,9 @@ pub enum ClutterKind {
     /// A download or build cache kept by a developer tool, shared across
     /// projects.
     ToolCache,
+    /// Cache data a desktop app keeps in the system's per-user cache
+    /// location. Never pre-ticked: clearing it can log the user out of the app.
+    AppCache,
     /// A very big user file, or a sizeable download left unopened. It is
     /// irreplaceable, so it comes last and is never pre-ticked.
     LargeFile,
@@ -33,18 +36,34 @@ impl ClutterKind {
         match self {
             Self::BuildArtifact => "build artifact",
             Self::ToolCache => "tool cache",
+            Self::AppCache => "app cache",
             Self::LargeFile => "large file",
         }
     }
 
     /// Whether tools can recreate this clutter kind on demand. Only
-    /// rebuildable clutter is ever pre-ticked, or ticked by "all".
+    /// rebuildable clutter is ever pre-ticked.
     #[must_use]
     pub fn is_rebuildable(self) -> bool {
         match self {
-            Self::BuildArtifact | Self::ToolCache => true,
+            Self::BuildArtifact | Self::ToolCache | Self::AppCache => true,
             Self::LargeFile => false,
         }
+    }
+
+    /// Whether the picker's "a" (tick all) ticks this clutter kind. App
+    /// caches and large files are ticked only by row number: clearing an app
+    /// cache can log the user out, and a large file can't be rebuilt.
+    #[must_use]
+    pub fn ticked_by_all(self) -> bool {
+        matches!(self, Self::BuildArtifact | Self::ToolCache)
+    }
+
+    /// Whether this clutter kind is a cache (tool cache or app cache), found
+    /// at a known location rather than by walking the scan roots.
+    #[must_use]
+    pub fn is_cache(self) -> bool {
+        matches!(self, Self::ToolCache | Self::AppCache)
     }
 
     /// The heading of this clutter kind's group in the picker.
@@ -53,6 +72,7 @@ impl ClutterKind {
         match self {
             Self::BuildArtifact => "Build artifacts",
             Self::ToolCache => "Tool caches",
+            Self::AppCache => "App caches, clearing one may log you out of its app",
             Self::LargeFile => "Large files, not rebuildable",
         }
     }
@@ -67,7 +87,7 @@ pub struct Candidate {
     pub path: PathBuf,
     /// Bytes the user gets back after trashing it and emptying the Trash.
     pub reclaimable_size: u64,
-    /// Process names of its owner (tool caches only). Empty when it has none.
+    /// Names of its owner (tool caches and app caches only). Empty when it has none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub owners: Vec<String>,
     /// Whether its owner was running at scan time. An in-use candidate can't
@@ -86,12 +106,11 @@ pub struct ScanReport {
 
 impl ScanReport {
     /// Drops build artifacts and large files inside any of `folders` (tool
-    /// caches), so no space is counted twice and nothing inside an in-use
-    /// cache is picked.
-    pub fn drop_inside_tool_caches(&mut self, folders: &[PathBuf]) {
+    /// caches and app caches), so no space is counted twice and nothing
+    /// inside an in-use cache is picked.
+    pub fn drop_inside_caches(&mut self, folders: &[PathBuf]) {
         self.candidates.retain(|c| {
-            c.clutter_kind == ClutterKind::ToolCache
-                || !folders.iter().any(|f| c.path.starts_with(f))
+            c.clutter_kind.is_cache() || !folders.iter().any(|f| c.path.starts_with(f))
         });
     }
 

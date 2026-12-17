@@ -27,8 +27,9 @@ Homebrew, uv, bun, npm), shared across projects.
 _Avoid_: package cache, dev cache
 
 **App cache**:
-Cache data kept by a desktop application in the system's per-user cache
-location.
+Cache data kept by a desktop application: one app's folder in the system's
+per-user cache location, or a folder the config's `app_caches` adds. Never
+pre-ticked, since clearing it can log the user out of the app.
 _Avoid_: system cache, library cache
 
 **Large file**:
@@ -91,8 +92,8 @@ _Avoid_: search path, base dir
 
 **Picker**:
 The interactive checklist where the user chooses which clutter to trash.
-Irreplaceable clutter is never pre-ticked, and "a" (tick all) skips it: it is
-ticked only by row number.
+Irreplaceable clutter and app caches are never pre-ticked, and "a" (tick all)
+skips them: they are ticked only by row number.
 _Avoid_: selector, menu
 
 **Trash**:

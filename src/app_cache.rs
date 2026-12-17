@@ -1,0 +1,123 @@
+//! App caches: each app's folder in the system's per-user cache location
+//! (`~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux),
+//! plus any the config adds. Like a tool cache, an app cache whose owner is
+//! running is in use. App caches are never pre-ticked (see `plan`): clearing
+//! one can log the user out of its app.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::owner::OwnerCheck;
+use crate::scan::{ClutterKind, ScanReport};
+use crate::tool_cache::{CacheLocation, Os, find_caches, os_cache_dir};
+
+/// The folder that holds app caches, one folder per app: the system's
+/// per-user cache location.
+#[must_use]
+pub fn root(home: &Path, os: Os, env: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
+    os_cache_dir(home, os, env)
+}
+
+/// One app cache per folder directly inside `root`, owned by the app its
+/// name points to (see [`owners_from_name`]). Files and symlinks aren't app
+/// caches.
+///
+/// Returns the app caches, by path, and 1 when `root` exists but can't be
+/// read (else 0). A missing `root` holds none. Changes nothing on disk.
+#[must_use]
+pub fn in_folder(root: &Path) -> (Vec<CacheLocation>, usize) {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (Vec::new(), 0),
+        Err(_) => return (Vec::new(), 1),
+    };
+    let mut caches: Vec<CacheLocation> = entries
+        .flatten()
+        // DirEntry::file_type does not follow symlinks.
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            CacheLocation {
+                path: e.path(),
+                owners: owners_from_name(&name),
+            }
+        })
+        .collect();
+    caches.sort_by(|a, b| a.path.cmp(&b.path));
+    (caches, 0)
+}
+
+/// The owner names an app cache folder's name points to. On macOS the name
+/// is usually the app's bundle id (`com.spotify.client`): the bundle id
+/// matches a running app, and its last part (`client`) a running process of
+/// that name. Any other name (`Google`, `spotify` on Linux) is the app's or
+/// process's name. A stray match only marks a cache in use, the safe side.
+#[must_use]
+pub fn owners_from_name(name: &str) -> Vec<String> {
+    let mut owners = vec![name.to_owned()];
+    if let Some((_, last)) = name.rsplit_once('.')
+        && !last.is_empty()
+    {
+        owners.push(last.to_owned());
+    }
+    owners
+}
+
+/// Measures each app cache in `caches` that exists as a real folder, and
+/// marks it in use when its owner is running.
+///
+/// Skips, as [`crate::find_tool_caches`] does, a missing location, a symlink,
+/// one inside `excludes`, and one that overlaps an app cache listed earlier;
+/// and also one that overlaps any of `tool_caches` (the tool cache
+/// locations), so no folder is a tool cache and an app cache, or counted as
+/// unreadable twice. A folder that can't be read is skipped and counted as
+/// unreadable. Changes nothing on disk.
+#[must_use]
+pub fn find(
+    caches: &[CacheLocation],
+    excludes: &[PathBuf],
+    tool_caches: &[PathBuf],
+    owner_check: &dyn OwnerCheck,
+) -> ScanReport {
+    find_caches(
+        ClutterKind::AppCache,
+        caches,
+        excludes,
+        tool_caches,
+        owner_check,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundle_ids_add_their_last_part() {
+        assert_eq!(
+            owners_from_name("com.spotify.client"),
+            vec!["com.spotify.client", "client"]
+        );
+        assert_eq!(owners_from_name("Google"), vec!["Google"]);
+        assert_eq!(owners_from_name("trailing."), vec!["trailing."]);
+    }
+
+    #[test]
+    fn root_is_the_os_cache_location() {
+        let none = |_: &str| None;
+        let xdg = |k: &str| (k == "XDG_CACHE_HOME").then(|| OsString::from("/xc"));
+        let home = Path::new("/h");
+        assert_eq!(root(home, Os::MacOs, &none), Path::new("/h/Library/Caches"));
+        assert_eq!(root(home, Os::MacOs, &xdg), Path::new("/h/Library/Caches"));
+        assert_eq!(root(home, Os::Linux, &none), Path::new("/h/.cache"));
+        assert_eq!(root(home, Os::Linux, &xdg), Path::new("/xc"));
+    }
+
+    #[test]
+    fn a_missing_root_holds_nothing() {
+        let dir = tempfile::TempDir::new().unwrap();
+        assert_eq!(in_folder(&dir.path().join("none")), (Vec::new(), 0));
+    }
+}

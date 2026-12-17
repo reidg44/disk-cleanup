@@ -4,6 +4,7 @@
 //! changes the disk moves candidates to the Trash (ADR 0002), through
 //! [`Trasher`].
 
+mod app_cache;
 mod config;
 mod dormant;
 mod exclude;
@@ -19,6 +20,7 @@ mod tool_cache;
 mod trash;
 mod xdg;
 
+pub use app_cache::{find as find_app_caches, in_folder as app_caches_in, root as app_cache_root};
 pub use config::{Config, ConfigError, IfMissing, default_path as default_config_path};
 pub use exclude::Excludes;
 pub use history::{History, default_path as default_history_path};
@@ -32,6 +34,6 @@ pub use plan::{TrashOutcome, TrashPlan, plan, trash_candidates};
 pub use report::{render_dry_run, render_human, render_json, render_outcome, unreadable_note};
 pub use scan::{Candidate, ClutterKind, ScanReport, scan, scan_all};
 pub use tool_cache::{
-    Os, TOOL_CACHE_VARS, ToolCache, find as find_tool_caches, known as known_tool_caches,
+    CacheLocation, Os, TOOL_CACHE_VARS, find as find_tool_caches, known as known_tool_caches,
 };
 pub use trash::{SystemTrash, TrashError, Trasher};

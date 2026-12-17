@@ -3,8 +3,8 @@
 A Rust command-line app for finding and reclaiming disk space: caches, build
 artifacts, and other clutter.
 
-Status: `scan` finds build artifacts and tool caches; `clean` lets you pick
-which to move to the Trash. App caches and large files are still to come.
+Status: `scan` finds build artifacts, tool caches, app caches, and large
+files; `clean` lets you pick which to move to the Trash.
 
 ## Usage
 
@@ -19,8 +19,9 @@ disk-cleanup clean --trash         # skip the picker, trash what would be pre-ti
 
 In a terminal, `clean` opens the picker: a numbered checklist grouped by
 clutter kind, with build artifacts of dormant projects and tool caches
-pre-ticked. Type row numbers or ranges (`1 3 5-8`) to tick or untick, `a` or
-`n` for all or none, then Enter. Only answering `y` to "Trash N candidates, <size>?" trashes
+pre-ticked. Type row numbers or ranges (`1 3 5-8`) to tick or untick, `a` to
+tick every build artifact and tool cache, `n` for none, then Enter. App caches
+and large files are ticked only by row number. Only answering `y` to "Trash N candidates, <size>?" trashes
 anything; `q`, Esc then Enter, or Ctrl-C leave everything in place. Without
 a terminal (piped or scripted), `clean` is a dry run unless you pass `--trash`.
 
@@ -40,6 +41,15 @@ whose owner (`cargo`, `brew`, `uv`, `pip`, `bun`, `npm`…) is running is
 greys it out, and nothing trashes it, `--trash` included. The tool never runs
 a tool's own clean command; it moves the cache folder to the Trash.
 
+App caches are each app's folder in `~/Library/Caches` (macOS) or
+`~/.cache` (Linux, `$XDG_CACHE_HOME` if set), minus the tool caches above.
+Each folder's owner comes from its name: a bundle id like
+`com.spotify.client` on macOS (matched against running apps) or an app name
+on Linux. An app cache whose owner runs is in use, like a tool cache. App
+caches are never pre-ticked and `--trash` never moves them, because clearing
+one can log you out of its app. Folders macOS won't let the scan read are
+skipped and counted.
+
 `scan` changes nothing on disk. Its search for build artifacts never enters
 `~/Library`, the Trash, or cloud-sync folders, and it never follows symlinks.
 
@@ -56,9 +66,12 @@ dormant_days = 30              # days without changes before a project is dorman
 tool_caches = [                # extra tool caches: the folder and its owner's process name
   { path = "~/.gradle/caches", owner = "gradle" },
 ]
+app_caches = [                 # extra app caches: the folder and its owner's app or process name
+  { path = "~/Library/Application Support/Slack/Cache", owner = "Slack" },
+]
 ```
 
-A tool cache under one of your `excludes` is skipped.
+A tool cache or app cache under one of your `excludes` is skipped.
 
 `--root` overrides `roots` for one run. `--config <path>` reads another file.
 An invalid file stops the run with a message naming the file and the bad key.
