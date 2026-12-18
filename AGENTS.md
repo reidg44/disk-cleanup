@@ -40,8 +40,8 @@ row can't be ticked), driven by
   finds tool caches at known locations and holds the shared cache finder
   (`CacheLocation`, `find_caches`); `src/app_cache.rs` lists app caches, one
   per folder in the OS cache location, and hides ones under `app_cache_min`; `src/owner.rs` decides whether
-  their owner is running (`ps`, plus `lsappinfo` on macOS for app names and
-  bundle ids; `OwnerCheck`, faked in tests); `src/trash.rs` is
+  a cache is in use: its owner is running (`ps`, plus `lsappinfo` on macOS for app names and
+  bundle ids) or another process has a file in it open (`lsof`); `OwnerCheck`, faked in tests; `src/trash.rs` is
   the only code that moves anything
   (ADR 0003); `src/interrupt.rs` turns Ctrl-C while trashing into a stop
   flag (`StopOnCtrlC`) that `trash_candidates` checks before each candidate;

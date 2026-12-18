@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use crate::dormant::is_dormant;
 use crate::exclude::Excludes;
 use crate::history::History;
-use crate::owner::OwnerCheck;
+use crate::owner::{OwnerCheck, cache_in_use};
 use crate::scan::{Candidate, ClutterKind, ScanReport, total_reclaimable_size};
 use crate::trash::{TrashError, Trasher};
 
@@ -107,8 +107,8 @@ impl TrashOutcome {
 /// [`TrashOutcome::not_reached`] untouched.
 ///
 /// A candidate that is in use is never trashed: one the scan marked in use,
-/// or one whose owner `owner_check` now finds running (it may have started since
-/// the scan).
+/// or one whose owner `owner_check` now finds running, or that a process now
+/// has a file open in (it may have started since the scan).
 pub fn trash_candidates(
     candidates: Vec<Candidate>,
     trasher: &dyn Trasher,
@@ -127,7 +127,8 @@ pub fn trash_candidates(
             break;
         }
         if candidate.in_use
-            || (!candidate.owners.is_empty() && owner_check.any_running(&candidate.owners))
+            || (!candidate.owners.is_empty()
+                && cache_in_use(owner_check, &candidate.owners, &candidate.path))
         {
             outcome.in_use.push(candidate);
             continue;

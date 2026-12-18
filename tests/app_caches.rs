@@ -300,6 +300,39 @@ fn scan_lists_app_caches_and_marks_in_use() {
     assert!(line(&slack).ends_with("  (in use)"), "{text}");
 }
 
+/// Kills the process it holds when dropped, so a failed test leaves none.
+struct Holder(std::process::Child);
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn scan_marks_an_app_cache_in_use_while_a_process_has_a_file_open_in_it() {
+    // Like macOS's GeoServices cache: its folder name matches no process,
+    // but system processes keep files in it open.
+    let (_dir, home, found) = home_with_app_caches();
+    let file = fs::File::open(found.join("blob")).unwrap();
+    let holder = Holder(
+        std::process::Command::new("sleep")
+            .arg("30")
+            .stdin(file)
+            .spawn()
+            .unwrap(),
+    );
+    let out = run(&home, &["scan"], &[]);
+    drop(holder);
+    let text = String::from_utf8(out.stdout).unwrap();
+    let line = text
+        .lines()
+        .find(|l| l.contains(&found.display().to_string()))
+        .unwrap_or_else(|| panic!("{} missing: {text}", found.display()));
+    assert!(line.ends_with("  (in use)"), "{text}");
+}
+
 #[test]
 fn scan_json_names_app_caches() {
     let (_dir, home, found) = home_with_app_caches();

@@ -1,8 +1,9 @@
 //! Owners: whether the tool or app that writes a tool cache or app cache is
-//! running right now. While it is, its cache is in use and is never trashed.
+//! running right now, or any process has a file in it open. While either
+//! holds, the cache is in use and is never trashed.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Answers whether an owner is running. Tests swap in a fake.
@@ -11,6 +12,20 @@ pub trait OwnerCheck {
     /// [`normalize`]. Doubt counts as running, so a cache is never trashed on
     /// a guess.
     fn any_running(&self, names: &[String]) -> bool;
+
+    /// Whether another process has a file open at or under `path`. Catches a
+    /// cache whose folder name matches no process (macOS's `GeoServices`,
+    /// kept open by system daemons): trashed, it can't be emptied from the
+    /// Trash. The default, for fakes, is no.
+    fn files_open_under(&self, _path: &Path) -> bool {
+        false
+    }
+}
+
+/// Whether a cache with `owners` at `path` is in use: an owner is running,
+/// or a process has a file in it open.
+pub fn cache_in_use(check: &dyn OwnerCheck, owners: &[String], path: &Path) -> bool {
+    check.any_running(owners) || check.files_open_under(path)
 }
 
 /// A snapshot of the running processes, taken once with `ps` (and on macOS
@@ -21,24 +36,53 @@ pub struct RunningProcesses {
     /// macOS every running app's name and bundle id, normalized. `None` when
     /// `ps` couldn't be read: then every owner counts as running.
     words: Option<HashSet<String>>,
+    /// Every file another process has open, from `lsof`. Empty when `lsof`
+    /// can't run (it isn't on every Linux): then only owner names count.
+    open_files: Vec<PathBuf>,
 }
 
 impl RunningProcesses {
     /// Takes a snapshot with `ps -A -ww -o args=`, and on macOS adds the
     /// running apps from `lsappinfo list`. If `lsappinfo` fails, the snapshot
-    /// still has every process `ps` saw.
+    /// still has every process `ps` saw. Then adds the files other processes
+    /// have open, from `lsof`.
     #[must_use]
     pub fn snapshot() -> Self {
-        let Some(processes) = run("ps", &["-A", "-ww", "-o", "args="]) else {
-            return Self { words: None };
+        let mut snapshot = match run("ps", &["-A", "-ww", "-o", "args="]) {
+            Some(processes) => Self::from_command_lines(&processes),
+            None => Self {
+                words: None,
+                open_files: Vec::new(),
+            },
         };
-        let mut snapshot = Self::from_command_lines(&processes);
         if cfg!(target_os = "macos")
             && let Some(apps) = run("lsappinfo", &["list"])
         {
             snapshot.add_app_list(&apps);
         }
+        if let Some(open) = run_lenient("lsof", &["-n", "-P", "-w", "-F", "pn"]) {
+            snapshot.add_open_files(&open, std::process::id());
+        }
         snapshot
+    }
+
+    /// Adds the files open in `lsof -F pn` output (`p<pid>` starts each
+    /// process, `n<name>` names each file), leaving out process `own_pid`:
+    /// this tool reading a cache doesn't put it in use. Only absolute paths
+    /// count, not sockets or pipes.
+    fn add_open_files(&mut self, text: &str, own_pid: u32) {
+        let own = format!("p{own_pid}");
+        let mut skipping = false;
+        for line in text.lines() {
+            if line.starts_with('p') {
+                skipping = line == own;
+            } else if !skipping
+                && let Some(name) = line.strip_prefix('n')
+                && name.starts_with('/')
+            {
+                self.open_files.push(PathBuf::from(name));
+            }
+        }
     }
 
     /// Adds the running apps in `lsappinfo list` output: each app's name
@@ -81,7 +125,10 @@ impl RunningProcesses {
             .flat_map(|line| line.split_whitespace().take_while(|w| *w != "-c"))
             .map(normalize)
             .collect();
-        Self { words: Some(words) }
+        Self {
+            words: Some(words),
+            open_files: Vec::new(),
+        }
     }
 }
 
@@ -92,6 +139,14 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Runs `program` with `args` and returns its output even when it exits
+/// non-zero, or `None` when it can't run. `lsof` exits 1 when it can't see
+/// some process, and still lists the rest.
+fn run_lenient(program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program).args(args).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// A process or owner name reduced to compare loosely: the file name in lower
@@ -118,6 +173,13 @@ impl OwnerCheck for RunningProcesses {
         self.words
             .as_ref()
             .is_none_or(|words| names.iter().any(|n| words.contains(&normalize(n))))
+    }
+
+    /// `lsof` names files by their real path, so `path` is compared after
+    /// resolving symlinks (`/var` is `/private/var` on macOS).
+    fn files_open_under(&self, path: &Path) -> bool {
+        let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        self.open_files.iter().any(|f| f.starts_with(&real))
     }
 }
 
@@ -217,7 +279,10 @@ mod tests {
 
     #[test]
     fn unreadable_ps_counts_everything_as_running() {
-        let ps = RunningProcesses { words: None };
+        let ps = RunningProcesses {
+            words: None,
+            open_files: Vec::new(),
+        };
         assert!(ps.any_running(&names(&["uv"])));
     }
 
@@ -226,5 +291,30 @@ mod tests {
         let me = std::env::current_exe().unwrap();
         let me = me.file_name().unwrap().to_string_lossy().into_owned();
         assert!(RunningProcesses::snapshot().any_running(&[me]));
+    }
+
+    /// Two processes as `lsof -F pn` prints them: 900 has a file open in the
+    /// cache, 42 (this tool) a file in another.
+    const LSOF: &str = "p900\nfcwd\nn/\nf3\nn/c/GeoServices/db.sqlite\nf4\nn->0x1234\n\
+                        p42\nf5\nn/c/Other/x\n";
+
+    #[test]
+    fn a_file_another_process_has_open_puts_its_folder_in_use() {
+        let mut ps = RunningProcesses::from_command_lines("");
+        ps.add_open_files(LSOF, 42);
+        assert!(ps.files_open_under(Path::new("/c/GeoServices")));
+        assert!(ps.files_open_under(Path::new("/c/GeoServices/db.sqlite")));
+        assert!(!ps.files_open_under(Path::new("/c/Geo")));
+        assert!(!ps.files_open_under(Path::new("/c/Other")), "own files");
+        assert!(cache_in_use(
+            &ps,
+            &names(&["nope"]),
+            Path::new("/c/GeoServices")
+        ));
+        assert!(!cache_in_use(
+            &ps,
+            &names(&["nope"]),
+            Path::new("/c/Spotify")
+        ));
     }
 }

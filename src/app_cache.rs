@@ -114,7 +114,8 @@ pub fn owners_from_name(name: &str, os: Os) -> Vec<String> {
 }
 
 /// Measures each app cache in `caches` that exists as a real folder, and
-/// marks it in use when its owner is running.
+/// marks it in use when its owner is running or a process has a file in it
+/// open.
 ///
 /// Skips, as [`crate::find_tool_caches`] does, a missing location, a symlink,
 /// one inside `excludes`, and one that overlaps an app cache listed earlier;

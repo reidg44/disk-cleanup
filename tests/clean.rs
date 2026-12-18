@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime};
 
 use disk_cleanup::tui::{Outcome, Screen};
 use disk_cleanup::{
-    Excludes, History, Key, OwnerCheck, Picker, TrashError, Trasher, Which, plan, render_outcome,
-    restore, scan, trash_candidates,
+    Candidate, ClutterKind, Excludes, History, Key, OwnerCheck, Picker, TrashError, Trasher, Which,
+    plan, render_outcome, restore, scan, trash_candidates,
 };
 use tempfile::TempDir;
 
@@ -371,6 +371,48 @@ fn ctrl_c_finishes_the_current_candidate_then_stops() {
         "{text}"
     );
     assert!(text.contains("Trashed 1 candidate"), "{text}");
+}
+
+/// No owner is running, but some process has a file open under `0`.
+struct FileOpenUnder(PathBuf);
+
+impl OwnerCheck for FileOpenUnder {
+    fn any_running(&self, _: &[String]) -> bool {
+        false
+    }
+
+    fn files_open_under(&self, path: &Path) -> bool {
+        self.0.starts_with(path)
+    }
+}
+
+#[test]
+fn a_cache_with_a_file_open_in_it_is_not_trashed() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let cache = home.join("Library/Caches/GeoServices");
+    write_file(&cache.join("db.sqlite"), 1_000);
+    let candidate = Candidate {
+        clutter_kind: ClutterKind::AppCache,
+        path: cache.clone(),
+        reclaimable_size: 1_000,
+        owners: vec!["GeoServices".into()],
+        in_use: false,
+        never_pre_ticked: None,
+    };
+    let trash = FakeTrash::new(home.join("fake-trash"));
+    let history = History::new(home.join("state/history.jsonl"));
+    let outcome = trash_candidates(
+        vec![candidate],
+        &trash,
+        &history,
+        &FileOpenUnder(cache.join("db.sqlite")),
+        &never(),
+    );
+    assert_eq!(outcome.in_use.len(), 1);
+    assert_eq!(outcome.trashed.len(), 0);
+    assert_eq!(trash.asked.borrow().len(), 0);
+    assert!(cache.join("db.sqlite").exists());
 }
 
 #[test]

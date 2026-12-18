@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::owner::OwnerCheck;
+use crate::owner::{OwnerCheck, cache_in_use};
 use crate::progress::{self, Phase};
 use crate::reclaimable;
 use crate::scan::{Candidate, ClutterKind, ScanReport, sort_largest_first};
@@ -238,7 +238,8 @@ fn absolute_var(env: &dyn Fn(&str) -> Option<OsString>, name: &str) -> Option<Pa
 }
 
 /// Measures each tool cache in `caches` that exists as a real folder, and
-/// marks it in use when its owner is running.
+/// marks it in use when its owner is running or a process has a file in it
+/// open.
 ///
 /// Skips, without a word: a location that doesn't exist or isn't a folder
 /// (a symlink included), one inside `excludes`, and one that overlaps a cache
@@ -296,7 +297,7 @@ pub(crate) fn find_caches(
             path: cache.path.clone(),
             reclaimable_size,
             owners: cache.owners.clone(),
-            in_use: owner_check.any_running(&cache.owners),
+            in_use: cache_in_use(owner_check, &cache.owners, &cache.path),
             never_pre_ticked: cache.never_pre_ticked,
         });
     }
