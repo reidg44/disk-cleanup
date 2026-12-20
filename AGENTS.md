@@ -17,8 +17,10 @@ artifacts, clutter). It deletes user files, so safety comes first.
   history scan. Bumping the betterleaks hook `rev` means bumping
   `BETTERLEAKS_VERSION`/`BETTERLEAKS_SHA256` in `ci.yml` too.
 - Release: never bump `version` by hand. release-plz keeps a release PR open;
-  merging it tags, builds the binaries, and updates the formula in
-  `reidg44/homebrew-tap` (`docs/releasing.md`). Commit subjects become the
+  merging it tags, builds the binaries, publishes the release, and opens a
+  formula PR on `reidg44/homebrew-tap` (`docs/releasing.md`, which also has
+  the security model: keep app tokens single-repo, made last in their job,
+  and out of jobs running unpinned code). Commit subjects become the
   CHANGELOG, so write them for users.
 
 ## Conventions
