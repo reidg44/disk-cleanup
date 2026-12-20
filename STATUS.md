@@ -2,19 +2,24 @@
 
 ## Resume here
 
-Going public (2026-12-20): PR #39 adds CI, the hardened release pipeline
-(release-plz → draft release → attested binaries → formula PR on the tap),
-the MIT license, SECURITY.md, Dependabot, and ruleset JSON in
-`.github/rulesets/`. Left for Reid, in the GitHub web UI as `reidg44` (the
-agent account isn't an admin): the settings in docs/releasing.md → One-time
-setup, then merge #39. After that: merge the `chore: release v0.1.0` PR,
-check the release has 4 archives + SHA256SUMS and `gh attestation verify`
-passes, approve the tap PR, check `brew install reidg44/tap/disk-cleanup`,
-and add a `disk-cleanup` row to the homebrew-tap README. The first run is
-also the first test of: app-token PRs showing as signed, and release-plz
-draft releases.
+Public and released (2026-12-20): the repo is public, and v0.1.0 is out as
+an immutable GitHub release. It has 4 attested archives and SHA256SUMS, and
+`brew install reidg44/tap/disk-cleanup` works. The whole pipeline ran end to
+end:
+- #39 added CI and the release pipeline.
+- release-plz opened release PR #40.
+- The v0.1.0 release run built, attested and published the archives.
+- It opened homebrew-tap PR #1, which Reid approved.
+- The app's commits show as verified under the signed-commits rule.
 
-Before that: no ready tickets are left: v1 through #38 (moving and ticking in the
+The next release needs no setup: merge the open `chore: release vX.Y.Z` PR,
+then approve the tap PR (docs/releasing.md). The tap doesn't allow
+auto-merge, so merge that PR after approving it. The app's private key is
+still stored as a secret. GitHub's workload federation for apps (Dec 2026
+preview) would remove the key, but only for organization-owned apps, and
+`reidg44` is a personal account.
+
+No ready tickets are left: v1 through #38 (moving and ticking in the
 treemap) is done, and `gh issue list --state closed` has the rest. Next:
 `/reidg44-skills:generate-ideas` or `/reidg44-skills:new-ticket` for the
 next piece of work, then `/reidg44-skills:next-ticket`.
