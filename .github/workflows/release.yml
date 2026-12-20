@@ -1,0 +1,151 @@
+# The release pipeline (docs/releasing.md):
+#
+# 1. Every push to main: release-plz opens or updates the "Release vX.Y.Z"
+#    PR (version bump in Cargo.toml + Cargo.lock, CHANGELOG.md).
+# 2. Merging that PR: release-plz tags vX.Y.Z and makes the GitHub release,
+#    then `binaries` builds and attaches one archive per target and
+#    `homebrew` writes Formula/disk-cleanup.rb in reidg44/homebrew-tap.
+#
+# Secret RELEASE_TOKEN: a reidg44-agent token with `repo` scope. The release
+# PR is opened with it so CI runs on the PR (PRs opened with GITHUB_TOKEN
+# start no workflows) and so Reid, not the PR's author, can approve it. It
+# also pushes the formula to the tap.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-pr:
+    name: Release PR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+      - uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+
+  # Does nothing unless this push is the merge of a release PR
+  # (release-plz.toml: release_always = false).
+  release:
+    name: Tag and GitHub release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    outputs:
+      created: ${{ steps.release-plz.outputs.releases_created }}
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+      - id: release-plz
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - id: tag
+        if: steps.release-plz.outputs.releases_created == 'true'
+        env:
+          RELEASES: ${{ steps.release-plz.outputs.releases }}
+        run: |
+          echo "tag=$(jq -r '.[0].tag' <<<"$RELEASES")" >> "$GITHUB_OUTPUT"
+          echo "version=$(jq -r '.[0].version' <<<"$RELEASES")" >> "$GITHUB_OUTPUT"
+
+  binaries:
+    name: Build ${{ matrix.target }}
+    needs: release
+    if: needs.release.outputs.created == 'true'
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target "${{ matrix.target }}"
+      - name: Package and upload
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          name="disk-cleanup-$TAG-$TARGET"
+          mkdir "$name"
+          cp "target/$TARGET/release/disk-cleanup" LICENSE README.md "$name/"
+          # One top folder: Homebrew steps into it, so the formula's
+          # `bin.install "disk-cleanup"` finds the binary.
+          tar -czf "$name.tar.gz" "$name"
+          gh release upload "$TAG" "$name.tar.gz" --clobber
+
+  homebrew:
+    name: Update the Homebrew formula
+    needs: [release, binaries]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the release archives
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release download "$TAG" --pattern '*.tar.gz' --dir dist
+      - name: Render the formula
+        run: packaging/homebrew/render-formula.sh "${{ needs.release.outputs.version }}" dist > disk-cleanup.rb
+      - name: Push it to reidg44/homebrew-tap
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          path=repos/reidg44/homebrew-tap/contents/Formula/disk-cleanup.rb
+          # The current file's blob sha, empty on the first release.
+          old_sha=$(gh api "$path" --jq .sha 2>/dev/null || true)
+          # Through the API, so GitHub signs the commit (the tap requires
+          # signed commits).
+          gh api -X PUT "$path" \
+            -f message="disk-cleanup $TAG" \
+            -f content="$(base64 -w0 disk-cleanup.rb)" \
+            ${old_sha:+-f sha="$old_sha"}

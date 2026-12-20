@@ -1,0 +1,11 @@
+# release-plz: keeps a "Release vX.Y.Z" PR open on main with the version
+# bump and CHANGELOG.md. Merging that PR tags vX.Y.Z and makes the GitHub
+# release; .github/workflows/release.yml then builds the binaries and updates
+# the Homebrew formula. docs/releasing.md has the whole flow.
+
+[workspace]
+# Not on crates.io: the current version comes from the vX.Y.Z git tags.
+git_only = true
+# Release only when the release PR merges, not on every push to main.
+release_always = false
+pr_labels = ["release"]
