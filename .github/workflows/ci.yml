@@ -89,7 +89,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: betterleaks git --redact --verbose --no-banner --log-opts="$BASE_SHA..$HEAD_SHA" .
+        run: betterleaks git --redact --no-banner --revision="$BASE_SHA..$HEAD_SHA" .
       - name: Scan the full history
         if: github.event_name == 'push'
-        run: betterleaks git --redact --verbose --no-banner .
+        run: betterleaks git --redact --no-banner .

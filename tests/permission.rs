@@ -52,6 +52,7 @@ fn stdout(out: &std::process::Output) -> String {
 }
 
 /// Folders `code/denied1` … `code/denied<n>`, created.
+#[cfg(target_os = "macos")]
 fn denied_folders(home: &Path, n: usize) -> Vec<PathBuf> {
     (1..=n)
         .map(|i| {
