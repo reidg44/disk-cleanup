@@ -1,0 +1,11 @@
+# Keeps the SHA-pinned actions in .github/workflows up to date. One grouped
+# PR a week; it still needs an approval to merge (main ruleset).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

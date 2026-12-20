@@ -6,6 +6,16 @@ artifacts, and other clutter.
 Status: `scan` finds build artifacts, tool caches, app caches, and large
 files; `clean` lets you pick which to move to the Trash.
 
+## Install
+
+```bash
+brew install reidg44/tap/disk-cleanup
+```
+
+It runs on macOS and Linux. Without Homebrew, download the archive for your
+platform from [Releases](https://github.com/reidg44/disk-cleanup/releases),
+or build it with `cargo install --git https://github.com/reidg44/disk-cleanup`.
+
 ## Usage
 
 ```bash

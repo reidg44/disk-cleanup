@@ -2,7 +2,19 @@
 
 ## Resume here
 
-No ready tickets are left: v1 through #38 (moving and ticking in the
+Going public (2026-12-20): PR #39 adds CI, the hardened release pipeline
+(release-plz → draft release → attested binaries → formula PR on the tap),
+the MIT license, SECURITY.md, Dependabot, and ruleset JSON in
+`.github/rulesets/`. Left for Reid, in the GitHub web UI as `reidg44` (the
+agent account isn't an admin): the settings in docs/releasing.md → One-time
+setup, then merge #39. After that: merge the `chore: release v0.1.0` PR,
+check the release has 4 archives + SHA256SUMS and `gh attestation verify`
+passes, approve the tap PR, check `brew install reidg44/tap/disk-cleanup`,
+and add a `disk-cleanup` row to the homebrew-tap README. The first run is
+also the first test of: app-token PRs showing as signed, and release-plz
+draft releases.
+
+Before that: no ready tickets are left: v1 through #38 (moving and ticking in the
 treemap) is done, and `gh issue list --state closed` has the rest. Next:
 `/reidg44-skills:generate-ideas` or `/reidg44-skills:new-ticket` for the
 next piece of work, then `/reidg44-skills:next-ticket`.

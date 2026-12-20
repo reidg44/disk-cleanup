@@ -3,6 +3,11 @@ name = "disk-cleanup"
 version = "0.1.0"
 edition = "2024"
 description = "Find and reclaim disk space from caches, build artifacts, and other clutter."
+license = "MIT"
+repository = "https://github.com/reidg44/disk-cleanup"
+readme = "README.md"
+# Released as git tags + GitHub releases + Homebrew, not to crates.io
+# (release-plz.toml: git_only).
 publish = false
 
 [dependencies]
