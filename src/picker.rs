@@ -145,6 +145,10 @@ pub enum Key {
     Left,
     /// Arrow right.
     Right,
+    /// Shift and arrow up: tick while moving up.
+    ShiftUp,
+    /// Shift and arrow down: tick while moving down.
+    ShiftDown,
     /// The space bar.
     Space,
     /// Enter (Return).
@@ -319,6 +323,7 @@ impl Picker {
                 Key::Enter => self.typing_filter = false,
                 Key::Esc => self.clear_filter(),
                 Key::Up | Key::Down | Key::Left | Key::Right => self.navigate(key),
+                Key::ShiftUp | Key::ShiftDown => self.sweep(key),
                 Key::CtrlC => {}
             }
             self.clamp_cursor();
@@ -329,6 +334,7 @@ impl Picker {
         }
         match key {
             Key::Up | Key::Down | Key::Left | Key::Right => self.navigate(key),
+            Key::ShiftUp | Key::ShiftDown => self.sweep(key),
             Key::Space => self.toggle_at_cursor(),
             Key::Char('a') => self.set_all(true),
             Key::Char('n') => self.set_all(false),
@@ -379,7 +385,9 @@ impl Picker {
             Key::Down => Direction::Down,
             Key::Left => Direction::Left,
             Key::Right => Direction::Right,
-            Key::Char(_) | Key::Backspace | Key::CtrlC => return Action::Continue,
+            Key::Char(_) | Key::Backspace | Key::CtrlC | Key::ShiftUp | Key::ShiftDown => {
+                return Action::Continue;
+            }
         };
         let (order, tiles) = self.treemap_layout(self.treemap_area);
         let rects: Vec<Rect> = tiles.blocks.iter().chain(&tiles.more).copied().collect();
@@ -503,6 +511,31 @@ impl Picker {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Shift and an arrow: ticks the row the cursor leaves, moves one entry
+    /// up or down, and ticks the row it lands on, so holding Shift sweeps a
+    /// run of rows. It only ticks, never unticks; headers and locked rows
+    /// are passed over without a word.
+    fn sweep(&mut self, key: Key) {
+        self.tick_at_cursor();
+        self.navigate(if key == Key::ShiftUp {
+            Key::Up
+        } else {
+            Key::Down
+        });
+        self.tick_at_cursor();
+    }
+
+    /// Ticks the row under the cursor unless it is locked; on a header,
+    /// nothing.
+    fn tick_at_cursor(&mut self) {
+        if let Some(Entry::Row(i)) = self.visible().get(self.cursor).copied() {
+            let row = &mut self.rows[i];
+            if row.lock.is_none() {
+                row.ticked = true;
+            }
         }
     }
 
@@ -1113,6 +1146,61 @@ mod tests {
         );
         picker.handle(Key::Space);
         assert_eq!(ticked_paths(&picker), ["/old/target", "/b/target", "/uv"]);
+    }
+
+    #[test]
+    fn shift_down_ticks_the_row_it_leaves_and_the_row_it_lands_on() {
+        let mut picker = mixed();
+        picker.set_all(false);
+        press(&mut picker, &[Key::Down, Key::ShiftDown]);
+        assert_eq!(at_cursor(&picker), "/old/target");
+        assert_eq!(ticked_paths(&picker), ["/new/node_modules", "/old/target"]);
+        picker.handle(Key::ShiftDown);
+        assert_eq!(
+            ticked_paths(&picker),
+            ["/new/node_modules", "/old/target", "/b/target"]
+        );
+    }
+
+    #[test]
+    fn shift_arrows_only_tick_never_untick() {
+        let mut picker = mixed();
+        press(&mut picker, &[Key::Down, Key::Down]);
+        assert_eq!(at_cursor(&picker), "/old/target");
+        press(&mut picker, &[Key::ShiftUp, Key::ShiftDown, Key::ShiftDown]);
+        assert_eq!(
+            ticked_paths(&picker),
+            ["/new/node_modules", "/old/target", "/b/target", "/uv"],
+            "ticked rows stay ticked"
+        );
+    }
+
+    #[test]
+    fn shift_arrows_pass_over_headers_and_in_use_rows_without_ticking() {
+        let mut picker = mixed();
+        picker.set_all(false);
+        press(&mut picker, &[Key::Down; 3]);
+        assert_eq!(at_cursor(&picker), "/b/target");
+        press(&mut picker, &[Key::ShiftDown, Key::ShiftDown]);
+        assert_eq!(at_cursor(&picker), "/cargo/registry");
+        assert_eq!(ticked_paths(&picker), ["/b/target"]);
+        assert_eq!(picker.group_stats(ClutterKind::ToolCache).ticked, 0);
+        assert_eq!(picker.message(), None, "no in-use message while sweeping");
+        picker.handle(Key::ShiftDown);
+        assert_eq!(ticked_paths(&picker), ["/b/target", "/uv"]);
+    }
+
+    #[test]
+    fn shift_up_ticks_going_up_and_stops_at_the_top() {
+        let mut picker = mixed();
+        picker.set_all(false);
+        press(&mut picker, &[Key::Down; 3]);
+        press(&mut picker, &[Key::ShiftUp; 5]);
+        assert_eq!(picker.cursor(), 0);
+        assert_eq!(
+            ticked_paths(&picker),
+            ["/new/node_modules", "/old/target", "/b/target"]
+        );
     }
 
     #[test]

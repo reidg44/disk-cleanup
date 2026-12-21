@@ -49,11 +49,14 @@ pub fn to_key(event: &KeyEvent) -> Option<Key> {
         return None;
     }
     let ctrl = event.modifiers.contains(KeyModifiers::CONTROL);
+    let shift = event.modifiers.contains(KeyModifiers::SHIFT);
     Some(match event.code {
         KeyCode::Char('c' | 'C') if ctrl => Key::CtrlC,
         KeyCode::Char(_) if ctrl => return None,
         KeyCode::Char(' ') => Key::Space,
         KeyCode::Char(c) => Key::Char(c),
+        KeyCode::Up if shift => Key::ShiftUp,
+        KeyCode::Down if shift => Key::ShiftDown,
         KeyCode::Up => Key::Up,
         KeyCode::Down => Key::Down,
         KeyCode::Left => Key::Left,
@@ -819,108 +822,129 @@ fn hint_line(picker: &Picker, width: u16) -> Line<'static> {
 /// The key hints, widest first: [`hint_line`] shows the first that fits,
 /// else the last. In `clean` every one names `t` (the treemap).
 fn hint_tiers(purpose: Purpose) -> Vec<Vec<Span<'static>>> {
+    match purpose {
+        Purpose::Trash => trash_hint_tiers(),
+        Purpose::Restore => restore_hint_tiers(),
+    }
+}
+
+/// `clean`'s key hints: 95, 76 and 60 columns, every one names `t` and
+/// `⇧↑↓`.
+fn trash_hint_tiers() -> Vec<Vec<Span<'static>>> {
     let key = |s: &'static str| Span::raw(s).cyan().bold();
     let words = |s: &'static str| Span::raw(s).dim();
-    // Widest first; the first that fits is shown, else the last.
-    match purpose {
-        // 91, 77 and 56 columns: every one names `t`.
-        Purpose::Trash => vec![
-            vec![
-                key("↑↓←→"),
-                words(" move/fold  "),
-                key("Space"),
-                words(" tick  "),
-                key("a"),
-                words("/"),
-                key("n"),
-                words(" all/none  "),
-                key("/"),
-                words(" filter  "),
-                key("t"),
-                words(" treemap  "),
-                key("Enter"),
-                words(" trash…  "),
-                key("q"),
-                words(" quit  "),
-                key("h"),
-                words(" help"),
-            ],
-            vec![
-                key("↑↓←→"),
-                words("  "),
-                key("Space"),
-                words(" tick  "),
-                key("a"),
-                words("/"),
-                key("n"),
-                words(" all/none  "),
-                key("/"),
-                words(" filter  "),
-                key("t"),
-                words(" map  "),
-                key("Enter"),
-                words(" trash…  "),
-                key("q"),
-                words(" quit  "),
-                key("h"),
-                words(" help"),
-            ],
-            vec![
-                key("↑↓←→"),
-                words("  "),
-                key("Space"),
-                words(" tick  "),
-                key("a n"),
-                words("  "),
-                key("/"),
-                words(" filter  "),
-                key("t"),
-                words(" map  "),
-                key("Enter"),
-                words("  "),
-                key("q"),
-                words("  "),
-                key("h"),
-                words(" help"),
-            ],
+    vec![
+        vec![
+            key("↑↓←→"),
+            words(" move/fold  "),
+            key("Space"),
+            words("/"),
+            key("⇧↑↓"),
+            words(" tick  "),
+            key("a"),
+            words("/"),
+            key("n"),
+            words(" all/none  "),
+            key("/"),
+            words(" filter  "),
+            key("t"),
+            words(" treemap  "),
+            key("Enter"),
+            words(" trash…  "),
+            key("q"),
+            words(" quit  "),
+            key("h"),
+            words(" help"),
         ],
-        Purpose::Restore => vec![
-            vec![
-                key("↑↓←→"),
-                words(" move/fold  "),
-                key("Space"),
-                words(" tick  "),
-                key("a"),
-                words("/"),
-                key("n"),
-                words(" all/none  "),
-                key("/"),
-                words(" filter  "),
-                key("Enter"),
-                words(" restore…  "),
-                key("q"),
-                words(" quit  "),
-                key("h"),
-                words(" help"),
-            ],
-            vec![
-                key("↑↓←→"),
-                words(" move · "),
-                key("Space"),
-                words(" tick · "),
-                key("a n"),
-                words(" · "),
-                key("/"),
-                words(" filter · "),
-                key("Enter"),
-                words(" · "),
-                key("q"),
-                words(" · "),
-                key("h"),
-                words(" help"),
-            ],
+        vec![
+            key("↑↓←→"),
+            words("  "),
+            key("Space"),
+            words("/"),
+            key("⇧↑↓"),
+            words(" tick  "),
+            key("a"),
+            words("/"),
+            key("n"),
+            words(" all/none  "),
+            key("/"),
+            words(" filter  "),
+            key("t"),
+            words(" map  "),
+            key("Enter"),
+            words(" trash…  "),
+            key("q"),
+            words("  "),
+            key("h"),
+            words(" help"),
         ],
-    }
+        vec![
+            key("↑↓←→"),
+            words("  "),
+            key("Space"),
+            words("/"),
+            key("⇧↑↓"),
+            words(" tick  "),
+            key("a n"),
+            words("  "),
+            key("/"),
+            words(" filter  "),
+            key("t"),
+            words(" map  "),
+            key("Enter"),
+            words("  "),
+            key("q"),
+            words("  "),
+            key("h"),
+            words(" help"),
+        ],
+    ]
+}
+
+/// `restore`'s key hints, widest first; every one names `⇧↑↓`.
+fn restore_hint_tiers() -> Vec<Vec<Span<'static>>> {
+    let key = |s: &'static str| Span::raw(s).cyan().bold();
+    let words = |s: &'static str| Span::raw(s).dim();
+    vec![
+        vec![
+            key("↑↓←→"),
+            words(" move/fold  "),
+            key("Space"),
+            words("/"),
+            key("⇧↑↓"),
+            words(" tick  "),
+            key("a"),
+            words("/"),
+            key("n"),
+            words(" all/none  "),
+            key("/"),
+            words(" filter  "),
+            key("Enter"),
+            words(" restore…  "),
+            key("q"),
+            words(" quit  "),
+            key("h"),
+            words(" help"),
+        ],
+        vec![
+            key("↑↓←→"),
+            words(" · "),
+            key("Space"),
+            words("/"),
+            key("⇧↑↓"),
+            words(" tick · "),
+            key("a n"),
+            words(" · "),
+            key("/"),
+            words(" filter · "),
+            key("Enter"),
+            words(" · "),
+            key("q"),
+            words(" · "),
+            key("h"),
+            words(" help"),
+        ],
+    ]
 }
 
 /// The confirm dialog, centered over the picker: the total, the ticked
@@ -1135,6 +1159,11 @@ fn help_keys(restoring: bool) -> Vec<Line<'static>> {
         ]),
         Line::from(vec![
             words("  "),
+            key("Shift ↑↓"),
+            words(" tick every row you pass"),
+        ]),
+        Line::from(vec![
+            words("  "),
             key("/"),
             words(" filter  "),
             key("Enter"),
@@ -1219,6 +1248,9 @@ mod tests {
         let none = KeyModifiers::NONE;
         assert_eq!(to_key(&press(KeyCode::Up, none)), Some(Key::Up));
         assert_eq!(to_key(&press(KeyCode::Down, none)), Some(Key::Down));
+        let shift = KeyModifiers::SHIFT;
+        assert_eq!(to_key(&press(KeyCode::Up, shift)), Some(Key::ShiftUp));
+        assert_eq!(to_key(&press(KeyCode::Down, shift)), Some(Key::ShiftDown));
         assert_eq!(to_key(&press(KeyCode::Left, none)), Some(Key::Left));
         assert_eq!(to_key(&press(KeyCode::Right, none)), Some(Key::Right));
         assert_eq!(to_key(&press(KeyCode::Char(' '), none)), Some(Key::Space));
@@ -2023,6 +2055,17 @@ mod tests {
         let buffer = terminal.backend().buffer();
         let line: String = (0..100).map(|x| buffer[(x, 23)].symbol()).collect();
         assert!(!line.contains(" t "), "restore has no treemap: {line:?}");
+    }
+
+    #[test]
+    fn the_hint_line_names_shift_arrows_at_every_width() {
+        for width in [MIN_WIDTH, 64, 79, 80, 90, 95, 100] {
+            assert!(hints(width).contains("⇧↑↓"), "{width}: {:?}", hints(width));
+            let terminal = render(&restore_screen(&[]), width, 24);
+            let buffer = terminal.backend().buffer();
+            let line: String = (0..width).map(|x| buffer[(x, 23)].symbol()).collect();
+            assert!(line.contains("⇧↑↓"), "restore {width}: {line:?}");
+        }
     }
 
     #[test]
