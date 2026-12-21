@@ -1,6 +1,7 @@
 //! Turning a scan report into human or JSON output.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use crate::plan::{TrashOutcome, TrashPlan};
 use crate::restore::RestoreOutcome;
@@ -12,10 +13,10 @@ use crate::untrashable::Untrashable;
 /// then a total and, when small app caches were hidden, [`hidden_note`]. The
 /// unreadable note is separate: see [`unreadable_note`].
 #[must_use]
-pub fn render_human(report: &ScanReport) -> String {
+pub fn render_human(report: &ScanReport, home: &Path) -> String {
     let mut out = String::new();
     for c in &report.candidates {
-        push_row(&mut out, "", c);
+        push_row(&mut out, "", c, Some(home));
     }
     let count = report.candidates.len();
     let _ = writeln!(
@@ -34,10 +35,10 @@ pub fn render_human(report: &ScanReport) -> String {
 /// saying nothing changed, and how many active projects' build artifacts were
 /// left out.
 #[must_use]
-pub fn render_dry_run(plan: &TrashPlan, dormant_days: u64) -> String {
+pub fn render_dry_run(plan: &TrashPlan, dormant_days: u64, home: &Path) -> String {
     let mut out = String::new();
     for c in &plan.to_trash {
-        push_row(&mut out, "", c);
+        push_row(&mut out, "", c, Some(home));
     }
     let _ = writeln!(
         out,
@@ -111,7 +112,7 @@ pub fn render_dry_run(plan: &TrashPlan, dormant_days: u64) -> String {
 pub fn render_outcome(outcome: &TrashOutcome) -> String {
     let mut out = String::new();
     for c in &outcome.trashed {
-        push_row(&mut out, "Trashed  ", c);
+        push_row(&mut out, "Trashed  ", c, None);
     }
     for c in &outcome.in_use {
         let _ = writeln!(
@@ -212,15 +213,19 @@ pub fn render_restore(outcome: &RestoreOutcome, dry_run: bool) -> String {
     out
 }
 
-/// One candidate row: clutter kind, reclaimable size, path, and "(in use)"
-/// when its owner is running.
-fn push_row(out: &mut String, prefix: &str, c: &Candidate) {
+/// One candidate row: clutter kind, reclaimable size, path (`~/…` under
+/// `home`, when given), and "(in use)" when its owner is running.
+fn push_row(out: &mut String, prefix: &str, c: &Candidate, home: Option<&Path>) {
+    let path = home.map_or_else(
+        || c.path.display().to_string(),
+        |home| crate::progress::tilde(&c.path, home),
+    );
     let _ = writeln!(
         out,
         "{prefix}{:<15} {:>9}  {}{}",
         c.clutter_kind.label(),
         human_size(c.reclaimable_size),
-        c.path.display(),
+        path,
         in_use_note(c)
     );
 }

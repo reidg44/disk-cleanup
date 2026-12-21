@@ -193,7 +193,7 @@ fn run_restore(
     // In a terminal, a bare `restore` lets the user pick; piped, it puts
     // back the last run.
     if which == Which::LastRun && !dry_run && interactive() {
-        return pick_and_restore(&entries, &trash_items);
+        return pick_and_restore(&entries, &trash_items, &setup.home);
     }
     let outcome = restore(&entries, &which, &trash_items, dry_run);
     print!("{}", render_restore(&outcome, dry_run));
@@ -207,14 +207,18 @@ fn run_restore(
 /// Opens the restore picker over what the history lists and puts back what
 /// the user confirms, by rename only and never onto anything. Anything but a
 /// yes restores nothing.
-fn pick_and_restore(entries: &[HistoryEntry], trash_items: &Path) -> Result<ExitCode, String> {
+fn pick_and_restore(
+    entries: &[HistoryEntry],
+    trash_items: &Path,
+    home: &Path,
+) -> Result<ExitCode, String> {
     let (items, unreadable) = restorable(entries, trash_items);
     if let Some(why) = unreadable {
         eprintln!(
             "Couldn't look in the Trash ({why}), so older candidates aren't listed. On macOS, give your terminal Full Disk Access and run restore again."
         );
     }
-    let picker = Picker::for_restore(items);
+    let picker = Picker::for_restore(items).with_home(home.to_path_buf());
     if picker.is_empty() {
         println!("Nothing to restore.");
         return Ok(ExitCode::SUCCESS);
@@ -276,11 +280,11 @@ fn run_clean(setup: &Setup, roots: &RootArgs, mode: Mode) -> Result<ExitCode, St
     let exit = match mode {
         Mode::Picker => {
             print_note(hidden.as_deref());
-            pick_and_trash(setup, Picker::new(plan))?
+            pick_and_trash(setup, Picker::new(plan).with_home(setup.home.clone()))?
         }
         Mode::Trash => trash_and_report(setup, plan.to_trash),
         Mode::DryRun => {
-            print!("{}", render_dry_run(&plan, days));
+            print!("{}", render_dry_run(&plan, days, &setup.home));
             print_note(hidden.as_deref());
             print_free_space(&setup.home);
             ExitCode::SUCCESS
@@ -529,7 +533,7 @@ fn untrashable(home: &Path) -> Vec<Untrashable> {
 /// untrashable space, and the home disk's free space on stdout, then the
 /// unreadable note on stderr.
 fn print_human(report: &ScanReport, home: &Path, since: Option<&SinceLastScan>) {
-    print!("{}", render_human(report));
+    print!("{}", render_human(report, home));
     if let Some(since) = since {
         println!("{}", since_last_scan_line(since, SystemTime::now()));
         print!("{}", grower_lines(since, home));

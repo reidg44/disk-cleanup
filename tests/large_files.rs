@@ -188,7 +188,7 @@ fn large_files_are_never_pre_tickable() {
     assert_eq!(to_trash, vec![home.join("old/target")]);
     assert_eq!(plan.left_out.len(), 1);
     assert_eq!(plan.left_out[0].clutter_kind, ClutterKind::LargeFile);
-    let text = render_dry_run(&plan, 30);
+    let text = render_dry_run(&plan, 30, &home);
     assert!(
         text.contains("Left out 1 large file: it can't be rebuilt"),
         "{text}"

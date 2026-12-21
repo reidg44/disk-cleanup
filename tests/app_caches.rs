@@ -203,7 +203,7 @@ fn app_caches_are_never_pre_ticked() {
     );
     assert!(plan.to_trash.is_empty(), "{:?}", plan.to_trash);
     assert_eq!(plan.left_out.len(), 3);
-    let text = render_dry_run(&plan, 30);
+    let text = render_dry_run(&plan, 30, &home);
     assert!(
         text.contains(
             "Left out 3 app caches: clearing one can log you out of its app, so only the picker trashes them."
@@ -287,9 +287,11 @@ fn scan_lists_app_caches_and_marks_in_use() {
     let out = run(&home, &["scan"], &[]);
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
+    // `scan` shows paths under the home folder as `~/…`.
     let line = |p: &Path| {
+        let shown = format!("~/{}", p.strip_prefix(&home).unwrap().display());
         text.lines()
-            .find(|l| l.contains(&p.display().to_string()))
+            .find(|l| l.contains(&shown))
             .unwrap_or_else(|| panic!("{} missing: {text}", p.display()))
             .to_owned()
     };
@@ -326,9 +328,10 @@ fn scan_marks_an_app_cache_in_use_while_a_process_has_a_file_open_in_it() {
     let out = run(&home, &["scan"], &[]);
     drop(holder);
     let text = String::from_utf8(out.stdout).unwrap();
+    let shown = format!("~/{}", found.strip_prefix(&home).unwrap().display());
     let line = text
         .lines()
-        .find(|l| l.contains(&found.display().to_string()))
+        .find(|l| l.contains(&shown))
         .unwrap_or_else(|| panic!("{} missing: {text}", found.display()));
     assert!(line.ends_with("  (in use)"), "{text}");
 }
@@ -362,7 +365,8 @@ fn clean_never_plans_to_trash_app_caches() {
         text.contains("Dry run: would trash 0 candidates,"),
         "{text}"
     );
-    assert!(!text.contains(&found.display().to_string()), "{text}");
+    let shown = format!("~/{}", found.strip_prefix(&home).unwrap().display());
+    assert!(!text.contains(&shown), "{text}");
     assert!(
         text.contains("Left out 2 app caches: clearing one can log you out"),
         "{text}"

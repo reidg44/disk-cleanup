@@ -554,10 +554,8 @@ fn clean_without_trash_is_a_dry_run() {
     let out = run(&home, &["clean"], &[]);
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        text.contains(&home.join("old/target").display().to_string()),
-        "{text}"
-    );
+    // Paths under the home folder show as `~/…`.
+    assert!(text.contains("  ~/old/target\n"), "{text}");
     assert!(!text.contains("node_modules"), "{text}");
     assert!(text.contains("Dry run: would trash 1 candidate"), "{text}");
     assert!(text.contains("Nothing was changed"), "{text}");

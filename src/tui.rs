@@ -233,8 +233,10 @@ impl Screen {
         match result {
             Ok(()) => {
                 self.picker.remove(path);
-                self.picker
-                    .set_message(format!("Excluded {} from every scan.", path.display()));
+                self.picker.set_message(format!(
+                    "Excluded {} from every scan.",
+                    self.picker.show_path(path)
+                ));
             }
             Err(why) => self
                 .picker
@@ -467,7 +469,7 @@ pub fn draw(frame: &mut Frame, screen: &Screen) {
         draw_dialog(frame, picker, area);
     }
     if let Some(path) = &screen.excluding {
-        draw_exclude(frame, path, area);
+        draw_exclude(frame, &picker.show_path(path), area);
     }
     if screen.helping {
         draw_help(frame, area, picker.purpose());
@@ -745,7 +747,7 @@ fn draw_list(frame: &mut Frame, picker: &Picker, top: usize, area: Rect) {
         .map(|(i, entry)| {
             let line = match *entry {
                 Entry::Header(group) => header_line(picker, group),
-                Entry::Row(row) => row_line(&picker.rows()[row], width),
+                Entry::Row(row) => row_line(picker, &picker.rows()[row], width),
             };
             if i == picker.cursor() {
                 cursor_bar(&line, width)
@@ -809,11 +811,11 @@ fn group_counts(picker: &Picker, group: Group) -> String {
 
 /// A row: mark, size in 8 columns, and the path, cut from the front to fit.
 /// A locked row is all grey, with its note in red ("in use").
-fn row_line(row: &Row, width: usize) -> Line<'static> {
+fn row_line(picker: &Picker, row: &Row, width: usize) -> Line<'static> {
     let c = &row.candidate;
     let note = row.lock.map_or(String::new(), |l| format!("  {}", l.note));
     let path = fit(
-        &c.path.display().to_string(),
+        &picker.show_path(&c.path),
         width.saturating_sub(4 + 3 + 1 + 8 + 2 + note.len()),
     );
     if row.lock.is_some() {
@@ -908,7 +910,10 @@ fn draw_details(frame: &mut Frame, picker: &Picker, area: Rect) {
     let (lines, color) = match picker.visible().get(picker.cursor()) {
         Some(Entry::Row(i)) => {
             let row = &picker.rows()[*i];
-            (row_details(row), kind_color(row.candidate.clutter_kind))
+            (
+                row_details(picker, row),
+                kind_color(row.candidate.clutter_kind),
+            )
         }
         Some(Entry::Header(group)) => (
             vec![
@@ -945,7 +950,7 @@ fn draw_details(frame: &mut Frame, picker: &Picker, area: Rect) {
 
 /// A row's details: full path; size and owner; why it is or isn't
 /// pre-ticked.
-fn row_details(row: &Row) -> Vec<Line<'static>> {
+fn row_details(picker: &Picker, row: &Row) -> Vec<Line<'static>> {
     let c = &row.candidate;
     let size = size_span(c.reclaimable_size);
     let mut second = vec![Span::styled(size.content.trim_start().to_owned(), size.style).bold()];
@@ -969,7 +974,7 @@ fn row_details(row: &Row) -> Vec<Line<'static>> {
         why.yellow()
     };
     vec![
-        Line::from(c.path.display().to_string()).bold(),
+        Line::from(picker.show_path(&c.path)).bold(),
         Line::from(second),
         Line::from(why),
     ]
@@ -1265,12 +1270,12 @@ fn draw_dialog(frame: &mut Frame, picker: &Picker, area: Rect) {
 
 /// The exclude prompt, centered over the picker: the path, cut from the
 /// front to fit, and the keys.
-fn draw_exclude(frame: &mut Frame, path: &Path, area: Rect) {
+fn draw_exclude(frame: &mut Frame, path: &str, area: Rect) {
     let width = EXCLUDE_WIDTH.min(area.width);
     let inner = usize::from(width.saturating_sub(2));
     let lines = vec![
         Line::from("Exclude from every scan?").bold(),
-        Line::from(fit(&path.display().to_string(), inner)),
+        Line::from(fit(path, inner)),
         Line::from("It goes in `excludes` in the config file.").dim(),
         Line::from(""),
         Line::from(vec![

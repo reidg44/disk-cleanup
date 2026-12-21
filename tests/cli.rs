@@ -27,8 +27,9 @@ fn human_output_lists_largest_first_then_total() {
     let text = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].contains("build artifact"), "{text}");
-    assert!(lines[0].ends_with(&root.join("large/node_modules").display().to_string()));
-    assert!(lines[1].ends_with(&root.join("small/target").display().to_string()));
+    // Paths under the home folder show as `~/…`.
+    assert!(lines[0].ends_with("  ~/large/node_modules"), "{text}");
+    assert!(lines[1].ends_with("  ~/small/target"), "{text}");
     assert!(lines[2].starts_with("Total"), "{text}");
     assert!(lines[2].contains("2 candidates"), "{text}");
 }
