@@ -601,19 +601,30 @@ fn draw_treemap(frame: &mut Frame, picker: &Picker, area: Rect) {
     }
 }
 
-/// A treemap block's colors: its clutter kind's color behind dark or light
-/// text, or grey when it is locked (in use).
+/// A treemap block's colors: black text on its clutter kind's bright color
+/// ([`tile_color`]), or bright white on grey when it is locked (in use):
+/// plain grey text on it fades under pastel themes.
 fn tile_style(row: &Row) -> Style {
     if row.lock.is_some() {
-        return Style::new().gray().on_dark_gray();
+        return Style::new().white().on_dark_gray();
     }
-    let kind = row.candidate.clutter_kind;
-    let text = if kind == ClutterKind::AppCache {
-        Color::Black
-    } else {
-        Color::White
-    };
-    Style::new().fg(text).bg(kind_color(kind))
+    Style::new()
+        .fg(Color::Black)
+        .bg(tile_color(row.candidate.clutter_kind))
+}
+
+/// Each clutter kind's treemap block color: the bright variant of
+/// [`kind_color`]. Terminal themes draw bright colors light, whether their
+/// plain colors are dark (Tango) or pastel (Catppuccin, Tokyo Night,
+/// Dracula), so black text reads on them everywhere; white text on plain
+/// colors only reads under themes with dark ANSI colors.
+fn tile_color(kind: ClutterKind) -> Color {
+    match kind {
+        ClutterKind::BuildArtifact => Color::LightBlue,
+        ClutterKind::ToolCache => Color::LightMagenta,
+        ClutterKind::AppCache => Color::LightYellow,
+        ClutterKind::LargeFile => Color::LightRed,
+    }
 }
 
 /// One treemap block: filled in `style`, its name on the first line (cut
@@ -861,14 +872,15 @@ fn in_use_note(note: impl Into<String>) -> Span<'static> {
     Span::raw(note.into()).red()
 }
 
-/// The cursor row: one full-width bar, bold white on blue, whatever the
-/// row's own colors.
+/// The cursor row: one full-width bar, black on light blue, whatever the
+/// row's own colors. Black on a bright color reads under every theme,
+/// where white on plain blue fades under pastel ones (see [`tile_color`]).
+/// Not bold: many terminals draw bold black as grey.
 fn cursor_bar(line: &Line, width: usize) -> Line<'static> {
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     Line::from(format!("{text:<width$}"))
-        .white()
-        .on_blue()
-        .bold()
+        .black()
+        .on_light_blue()
 }
 
 /// A size in 8 columns: yellow from 1 GB, bold red from 10 GB.
@@ -1843,9 +1855,17 @@ mod tests {
         let style = buffer[(x, y)].style();
         assert_eq!(
             (style.fg, style.bg),
-            (Some(Color::White), Some(Color::Blue))
+            (Some(Color::Black), Some(Color::LightBlue))
         );
-        assert_eq!(buffer[(79 - 1, y)].bg, Color::Blue, "the bar is full width");
+        assert!(
+            !style.add_modifier.contains(Modifier::BOLD),
+            "bold black shows grey in many terminals"
+        );
+        assert_eq!(
+            buffer[(79 - 1, y)].bg,
+            Color::LightBlue,
+            "the bar is full width"
+        );
         let (_, ticked_y) = find(buffer, "photo-sorter");
         let (x, _) = find(&row_of(buffer, ticked_y), "[x]");
         assert_eq!(buffer[(x, ticked_y)].fg, Color::Green);
@@ -1968,7 +1988,7 @@ mod tests {
         let cursor = help("cursor");
         assert_eq!(
             (cursor.fg, cursor.bg),
-            (Some(Color::White), Some(Color::Blue))
+            (Some(Color::Black), Some(Color::LightBlue))
         );
     }
 
@@ -2162,7 +2182,7 @@ mod tests {
     }
 
     #[test]
-    fn treemap_blocks_use_kind_colors_with_the_cursor_reversed() {
+    fn treemap_blocks_are_black_on_bright_kind_colors_with_the_cursor_reversed() {
         let screen = treemap_screen(&[Key::Down, Key::Char('t')]);
         let terminal = render(&screen, 80, 24);
         let buffer = terminal.backend().buffer();
@@ -2171,19 +2191,32 @@ mod tests {
             buffer[(x, y)].style()
         };
         let cursor = style("✓ old-game/target");
-        assert_eq!(cursor.bg, Some(Color::Blue));
+        assert_eq!(cursor.bg, Some(Color::LightBlue));
         assert!(cursor.add_modifier.contains(Modifier::REVERSED));
         let ticked = style("rter/target");
         assert_eq!(
             (ticked.fg, ticked.bg),
-            (Some(Color::White), Some(Color::Blue))
+            (Some(Color::Black), Some(Color::LightBlue))
         );
         assert!(!ticked.add_modifier.contains(Modifier::REVERSED));
-        assert_eq!(style("Downloads/ubuntu").bg, Some(Color::Red));
-        assert_eq!(style("/pip").bg, Some(Color::Magenta));
-        assert_eq!(style("index").bg, Some(Color::Yellow), "the app cache");
+        // Black text on every kind's block, so labels read under any theme.
+        for (text, bg) in [
+            ("Downloads/ubuntu", Color::LightRed),
+            ("/pip", Color::LightMagenta),
+            ("index", Color::LightYellow),
+        ] {
+            assert_eq!(
+                (style(text).fg, style(text).bg),
+                (Some(Color::Black), Some(bg)),
+                "{text}"
+            );
+        }
         let in_use = style(".cargo/registry");
-        assert_eq!(in_use.bg, Some(Color::DarkGray), "in use is grey");
+        assert_eq!(
+            (in_use.fg, in_use.bg),
+            (Some(Color::White), Some(Color::DarkGray)),
+            "in use is grey"
+        );
         assert_eq!(style("5 more").bg, Some(Color::Gray));
         // The tiny ones are only in the `N more` block.
         assert!(try_find(buffer, "tiny", 0).is_none());
@@ -2476,7 +2509,11 @@ mod tests {
         let terminal = render(&screen, 64, 18);
         let buffer = terminal.backend().buffer();
         let (_, y) = find(buffer, "ubuntu");
-        assert_eq!(buffer[(2, y)].bg, Color::Blue, "the cursor's row is drawn");
+        assert_eq!(
+            buffer[(2, y)].bg,
+            Color::LightBlue,
+            "the cursor's row is drawn"
+        );
         screen.handle_mouse(Mouse::ScrollUp, false);
         assert_eq!(screen.picker().cursor(), 9);
     }

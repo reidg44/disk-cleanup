@@ -1,6 +1,6 @@
 [package]
 name = "disk-cleanup"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Find and reclaim disk space from caches, build artifacts, and other clutter."
 license = "MIT"
