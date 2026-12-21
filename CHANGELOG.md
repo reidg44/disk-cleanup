@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/reidg44/disk-cleanup/compare/v0.1.0...v0.1.1) - 2026-12-21
+
+### Other
+
+- Click, Shift-click, and scroll in the picker; m turns the mouse off
+- Tick a run of rows in the picker with Shift+↑/↓
+- Note the v0.1.0 release in STATUS.md
+- Bump the actions group with 3 updates
+
 ## [0.1.0](https://github.com/reidg44/disk-cleanup/releases/tag/v0.1.0) - 2026-12-20
 
 ### Other
