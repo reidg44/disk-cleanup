@@ -86,6 +86,15 @@ cursor and why it is or isn't pre-ticked.
 | `q`, Esc, Ctrl-C | quit, trashing nothing |
 | `x` | in `clean`: keep the row out of every scan, after a y/N prompt (adds its path to `excludes`) |
 | `h` | help: what each color means, and the keys (any key closes it) |
+| Click | move to a row and tick or untick it, as Space does (on a header, the whole group; in the treemap, a block) |
+| Shift-click | tick every row from the row you last clicked to this one (never unticks; skips in-use rows) |
+| Scroll wheel | move |
+| `m` | mouse off or on. It starts on; while it's off, the title says "mouse off" and the terminal's own drag-to-select works |
+
+Clicks do nothing in the confirm dialog, the exclude prompt, or the help
+screen, so a stray click never trashes. Some terminals keep Shift-click for
+their own text selection and never pass it on; there, Shift ↑ ↓ ticks a run
+of rows instead.
 
 App caches, large files, and Xcode's DerivedData are never pre-ticked and `a` skips them: tick
 them one by one. In-use rows can't be ticked. In the confirm dialog ("Trash N

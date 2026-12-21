@@ -1,6 +1,6 @@
 ---
 source: src/tui.rs
-expression: "render(&screen, 80, 24).backend()"
+expression: terminal.backend()
 ---
 " disk-cleanup clean   Ticked: 4 · 21.4 GB                                       "
 "┌ Treemap ─────────────────────────────────────────────────────────────────────┐"
@@ -25,4 +25,4 @@ expression: "render(&screen, 80, 24).backend()"
 "│                                                                              │"
 "│                                                                       5 more │"
 "└──────────────────────────────────────────────────────────────────────────────┘"
-"↑↓←→ move  Space tick  Enter trash…  t/Esc list  h help                         "
+"↑↓←→ move  Space tick  Enter trash…  t/Esc list  m  h help                      "
