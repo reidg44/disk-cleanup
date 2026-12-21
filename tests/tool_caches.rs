@@ -127,7 +127,7 @@ fn free_tool_caches_are_pre_ticked_and_in_use_ones_left_out() {
     assert_eq!(ticked, vec![home.join(".cargo/registry")]);
     let left: Vec<&Path> = plan.left_out.iter().map(|c| c.path.as_path()).collect();
     assert_eq!(left, vec![home.join(".npm/_cacache")]);
-    let text = render_dry_run(&plan, 30);
+    let text = render_dry_run(&plan, 30, &home);
     assert!(
         text.contains("Left out 1 tool cache in use: its owner is running."),
         "{text}"
@@ -223,17 +223,18 @@ fn scan_lists_tool_caches_and_marks_in_use() {
     let out = run(&home, &["scan"], &[]);
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
-    let free = home.join("free-cache").display().to_string();
-    let gradle = home.join("gradle-caches").display().to_string();
+    // Paths under the home folder show as `~/…`.
+    let free = "~/free-cache";
+    let gradle = "~/gradle-caches";
     let line = |p: &str| {
         text.lines()
             .find(|l| l.contains(p))
             .unwrap_or_else(|| panic!("{p} missing: {text}"))
             .to_owned()
     };
-    assert!(line(&free).starts_with("tool cache"), "{text}");
-    assert!(!line(&free).ends_with("(in use)"), "{text}");
-    assert!(line(&gradle).ends_with("  (in use)"), "{text}");
+    assert!(line(free).starts_with("tool cache"), "{text}");
+    assert!(!line(free).ends_with("(in use)"), "{text}");
+    assert!(line(gradle).ends_with("  (in use)"), "{text}");
 }
 
 #[test]
@@ -278,10 +279,7 @@ fn tool_cache_env_vars_move_caches_in_the_cli() {
     write_file(&cargo_home.join("git/db/x"), 1_000);
     let out = run(&home, &["scan"], &[("CARGO_HOME", cargo_home.as_path())]);
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        text.contains(&cargo_home.join("git").display().to_string()),
-        "{text}"
-    );
+    assert!(text.contains("~/elsewhere/git"), "{text}");
     assert!(!text.contains(".cargo/registry"), "{text}");
 }
 
@@ -304,10 +302,7 @@ fn npmrc_cache_moves_the_npm_cache_in_the_cli() {
     fs::write(home.join(".npmrc"), "cache=~/moved-npm\n").unwrap();
     let out = run(&home, &["scan"], &[]);
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(
-        text.contains(&home.join("moved-npm/_cacache").display().to_string()),
-        "{text}"
-    );
+    assert!(text.contains("~/moved-npm/_cacache"), "{text}");
     assert!(!text.contains(".npm/_cacache"), "{text}");
 }
 
@@ -439,7 +434,7 @@ fn derived_data_is_never_pre_ticked_and_the_dry_run_says_so() {
     assert_eq!(ticked, vec![home.join("Library/Caches/Yarn")]);
     let left: Vec<&Path> = plan.left_out.iter().map(|c| c.path.as_path()).collect();
     assert_eq!(left, vec![derived.as_path()]);
-    let text = render_dry_run(&plan, 30);
+    let text = render_dry_run(&plan, 30, &home);
     assert!(
         text.contains("Left out Xcode's DerivedData: each project's next build is slow"),
         "{text}"

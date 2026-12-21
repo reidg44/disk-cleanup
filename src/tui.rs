@@ -233,8 +233,10 @@ impl Screen {
         match result {
             Ok(()) => {
                 self.picker.remove(path);
-                self.picker
-                    .set_message(format!("Excluded {} from every scan.", path.display()));
+                self.picker.set_message(format!(
+                    "Excluded {} from every scan.",
+                    self.picker.show_path(path)
+                ));
             }
             Err(why) => self
                 .picker
@@ -467,7 +469,7 @@ pub fn draw(frame: &mut Frame, screen: &Screen) {
         draw_dialog(frame, picker, area);
     }
     if let Some(path) = &screen.excluding {
-        draw_exclude(frame, path, area);
+        draw_exclude(frame, &picker.show_path(path), area);
     }
     if screen.helping {
         draw_help(frame, area, picker.purpose());
@@ -599,19 +601,30 @@ fn draw_treemap(frame: &mut Frame, picker: &Picker, area: Rect) {
     }
 }
 
-/// A treemap block's colors: its clutter kind's color behind dark or light
-/// text, or grey when it is locked (in use).
+/// A treemap block's colors: black text on its clutter kind's bright color
+/// ([`tile_color`]), or bright white on grey when it is locked (in use):
+/// plain grey text on it fades under pastel themes.
 fn tile_style(row: &Row) -> Style {
     if row.lock.is_some() {
-        return Style::new().gray().on_dark_gray();
+        return Style::new().white().on_dark_gray();
     }
-    let kind = row.candidate.clutter_kind;
-    let text = if kind == ClutterKind::AppCache {
-        Color::Black
-    } else {
-        Color::White
-    };
-    Style::new().fg(text).bg(kind_color(kind))
+    Style::new()
+        .fg(Color::Black)
+        .bg(tile_color(row.candidate.clutter_kind))
+}
+
+/// Each clutter kind's treemap block color: the bright variant of
+/// [`kind_color`]. Terminal themes draw bright colors light, whether their
+/// plain colors are dark (Tango) or pastel (Catppuccin, Tokyo Night,
+/// Dracula), so black text reads on them everywhere; white text on plain
+/// colors only reads under themes with dark ANSI colors.
+fn tile_color(kind: ClutterKind) -> Color {
+    match kind {
+        ClutterKind::BuildArtifact => Color::LightBlue,
+        ClutterKind::ToolCache => Color::LightMagenta,
+        ClutterKind::AppCache => Color::LightYellow,
+        ClutterKind::LargeFile => Color::LightRed,
+    }
 }
 
 /// One treemap block: filled in `style`, its name on the first line (cut
@@ -745,7 +758,7 @@ fn draw_list(frame: &mut Frame, picker: &Picker, top: usize, area: Rect) {
         .map(|(i, entry)| {
             let line = match *entry {
                 Entry::Header(group) => header_line(picker, group),
-                Entry::Row(row) => row_line(&picker.rows()[row], width),
+                Entry::Row(row) => row_line(picker, &picker.rows()[row], width),
             };
             if i == picker.cursor() {
                 cursor_bar(&line, width)
@@ -809,11 +822,11 @@ fn group_counts(picker: &Picker, group: Group) -> String {
 
 /// A row: mark, size in 8 columns, and the path, cut from the front to fit.
 /// A locked row is all grey, with its note in red ("in use").
-fn row_line(row: &Row, width: usize) -> Line<'static> {
+fn row_line(picker: &Picker, row: &Row, width: usize) -> Line<'static> {
     let c = &row.candidate;
     let note = row.lock.map_or(String::new(), |l| format!("  {}", l.note));
     let path = fit(
-        &c.path.display().to_string(),
+        &picker.show_path(&c.path),
         width.saturating_sub(4 + 3 + 1 + 8 + 2 + note.len()),
     );
     if row.lock.is_some() {
@@ -859,14 +872,15 @@ fn in_use_note(note: impl Into<String>) -> Span<'static> {
     Span::raw(note.into()).red()
 }
 
-/// The cursor row: one full-width bar, bold white on blue, whatever the
-/// row's own colors.
+/// The cursor row: one full-width bar, black on light blue, whatever the
+/// row's own colors. Black on a bright color reads under every theme,
+/// where white on plain blue fades under pastel ones (see [`tile_color`]).
+/// Not bold: many terminals draw bold black as grey.
 fn cursor_bar(line: &Line, width: usize) -> Line<'static> {
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     Line::from(format!("{text:<width$}"))
-        .white()
-        .on_blue()
-        .bold()
+        .black()
+        .on_light_blue()
 }
 
 /// A size in 8 columns: yellow from 1 GB, bold red from 10 GB.
@@ -908,7 +922,10 @@ fn draw_details(frame: &mut Frame, picker: &Picker, area: Rect) {
     let (lines, color) = match picker.visible().get(picker.cursor()) {
         Some(Entry::Row(i)) => {
             let row = &picker.rows()[*i];
-            (row_details(row), kind_color(row.candidate.clutter_kind))
+            (
+                row_details(picker, row),
+                kind_color(row.candidate.clutter_kind),
+            )
         }
         Some(Entry::Header(group)) => (
             vec![
@@ -945,7 +962,7 @@ fn draw_details(frame: &mut Frame, picker: &Picker, area: Rect) {
 
 /// A row's details: full path; size and owner; why it is or isn't
 /// pre-ticked.
-fn row_details(row: &Row) -> Vec<Line<'static>> {
+fn row_details(picker: &Picker, row: &Row) -> Vec<Line<'static>> {
     let c = &row.candidate;
     let size = size_span(c.reclaimable_size);
     let mut second = vec![Span::styled(size.content.trim_start().to_owned(), size.style).bold()];
@@ -969,7 +986,7 @@ fn row_details(row: &Row) -> Vec<Line<'static>> {
         why.yellow()
     };
     vec![
-        Line::from(c.path.display().to_string()).bold(),
+        Line::from(picker.show_path(&c.path)).bold(),
         Line::from(second),
         Line::from(why),
     ]
@@ -1265,12 +1282,12 @@ fn draw_dialog(frame: &mut Frame, picker: &Picker, area: Rect) {
 
 /// The exclude prompt, centered over the picker: the path, cut from the
 /// front to fit, and the keys.
-fn draw_exclude(frame: &mut Frame, path: &Path, area: Rect) {
+fn draw_exclude(frame: &mut Frame, path: &str, area: Rect) {
     let width = EXCLUDE_WIDTH.min(area.width);
     let inner = usize::from(width.saturating_sub(2));
     let lines = vec![
         Line::from("Exclude from every scan?").bold(),
-        Line::from(fit(&path.display().to_string(), inner)),
+        Line::from(fit(path, inner)),
         Line::from("It goes in `excludes` in the config file.").dim(),
         Line::from(""),
         Line::from(vec![
@@ -1838,9 +1855,17 @@ mod tests {
         let style = buffer[(x, y)].style();
         assert_eq!(
             (style.fg, style.bg),
-            (Some(Color::White), Some(Color::Blue))
+            (Some(Color::Black), Some(Color::LightBlue))
         );
-        assert_eq!(buffer[(79 - 1, y)].bg, Color::Blue, "the bar is full width");
+        assert!(
+            !style.add_modifier.contains(Modifier::BOLD),
+            "bold black shows grey in many terminals"
+        );
+        assert_eq!(
+            buffer[(79 - 1, y)].bg,
+            Color::LightBlue,
+            "the bar is full width"
+        );
         let (_, ticked_y) = find(buffer, "photo-sorter");
         let (x, _) = find(&row_of(buffer, ticked_y), "[x]");
         assert_eq!(buffer[(x, ticked_y)].fg, Color::Green);
@@ -1963,7 +1988,7 @@ mod tests {
         let cursor = help("cursor");
         assert_eq!(
             (cursor.fg, cursor.bg),
-            (Some(Color::White), Some(Color::Blue))
+            (Some(Color::Black), Some(Color::LightBlue))
         );
     }
 
@@ -2157,7 +2182,7 @@ mod tests {
     }
 
     #[test]
-    fn treemap_blocks_use_kind_colors_with_the_cursor_reversed() {
+    fn treemap_blocks_are_black_on_bright_kind_colors_with_the_cursor_reversed() {
         let screen = treemap_screen(&[Key::Down, Key::Char('t')]);
         let terminal = render(&screen, 80, 24);
         let buffer = terminal.backend().buffer();
@@ -2166,19 +2191,32 @@ mod tests {
             buffer[(x, y)].style()
         };
         let cursor = style("✓ old-game/target");
-        assert_eq!(cursor.bg, Some(Color::Blue));
+        assert_eq!(cursor.bg, Some(Color::LightBlue));
         assert!(cursor.add_modifier.contains(Modifier::REVERSED));
         let ticked = style("rter/target");
         assert_eq!(
             (ticked.fg, ticked.bg),
-            (Some(Color::White), Some(Color::Blue))
+            (Some(Color::Black), Some(Color::LightBlue))
         );
         assert!(!ticked.add_modifier.contains(Modifier::REVERSED));
-        assert_eq!(style("Downloads/ubuntu").bg, Some(Color::Red));
-        assert_eq!(style("/pip").bg, Some(Color::Magenta));
-        assert_eq!(style("index").bg, Some(Color::Yellow), "the app cache");
+        // Black text on every kind's block, so labels read under any theme.
+        for (text, bg) in [
+            ("Downloads/ubuntu", Color::LightRed),
+            ("/pip", Color::LightMagenta),
+            ("index", Color::LightYellow),
+        ] {
+            assert_eq!(
+                (style(text).fg, style(text).bg),
+                (Some(Color::Black), Some(bg)),
+                "{text}"
+            );
+        }
         let in_use = style(".cargo/registry");
-        assert_eq!(in_use.bg, Some(Color::DarkGray), "in use is grey");
+        assert_eq!(
+            (in_use.fg, in_use.bg),
+            (Some(Color::White), Some(Color::DarkGray)),
+            "in use is grey"
+        );
         assert_eq!(style("5 more").bg, Some(Color::Gray));
         // The tiny ones are only in the `N more` block.
         assert!(try_find(buffer, "tiny", 0).is_none());
@@ -2471,7 +2509,11 @@ mod tests {
         let terminal = render(&screen, 64, 18);
         let buffer = terminal.backend().buffer();
         let (_, y) = find(buffer, "ubuntu");
-        assert_eq!(buffer[(2, y)].bg, Color::Blue, "the cursor's row is drawn");
+        assert_eq!(
+            buffer[(2, y)].bg,
+            Color::LightBlue,
+            "the cursor's row is drawn"
+        );
         screen.handle_mouse(Mouse::ScrollUp, false);
         assert_eq!(screen.picker().cursor(), 9);
     }

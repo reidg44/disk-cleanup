@@ -11,6 +11,7 @@
 //! fill ([`Picker::set_treemap_area`]), so arrows can move between them.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use ratatui::layout::{Position, Rect};
 
@@ -134,6 +135,8 @@ pub struct Picker {
     /// The row last clicked, by index in [`Picker::rows`]: where a
     /// Shift-click's run starts.
     anchor: Option<usize>,
+    /// The home folder, shown as `~` at the start of paths.
+    home: Option<PathBuf>,
 }
 
 /// A key the full-screen picker reacts to. The terminal layer turns its own
@@ -243,6 +246,22 @@ impl Picker {
             rows,
             ..Self::default()
         }
+    }
+
+    /// Shows paths under `home` as `~/…`.
+    #[must_use]
+    pub fn with_home(mut self, home: PathBuf) -> Self {
+        self.home = Some(home);
+        self
+    }
+
+    /// `path` as the picker shows it: `~/…` under the home folder.
+    #[must_use]
+    pub fn show_path(&self, path: &Path) -> String {
+        self.home.as_deref().map_or_else(
+            || path.display().to_string(),
+            |home| crate::progress::tilde(path, home),
+        )
     }
 
     /// Builds the `restore` picker from what the history lists: one group
@@ -924,6 +943,15 @@ mod tests {
             .iter()
             .map(|c| c.path.to_str().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn paths_under_home_show_as_a_tilde() {
+        let picker = sample();
+        assert_eq!(picker.show_path(Path::new("/old/target")), "/old/target");
+        let picker = picker.with_home(PathBuf::from("/old"));
+        assert_eq!(picker.show_path(Path::new("/old/target")), "~/target");
+        assert_eq!(picker.show_path(Path::new("/b/target")), "/b/target");
     }
 
     #[test]

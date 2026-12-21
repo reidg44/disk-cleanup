@@ -12,6 +12,9 @@ artifacts, clutter). It deletes user files, so safety comes first.
 - `just test`: tests
 - `just lint`: `cargo fmt --check` + `cargo clippy --all-targets -D warnings`
 - `just check`: lint + test (run before reporting done)
+- `just screenshots`: regenerate the README's screenshots and GIF
+  (`docs/screenshots/`, VHS against a made-up home). Rerun it when the
+  picker's look changes.
 - CI (`.github/workflows/ci.yml`): `check` runs `just check` on macOS and
   Linux (both required on `main`), plus the prek hooks and a betterleaks
   history scan. Bumping the betterleaks hook `rev` means bumping

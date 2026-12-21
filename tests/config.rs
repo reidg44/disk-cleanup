@@ -258,9 +258,6 @@ fn a_path_excluded_from_the_picker_is_skipped_by_later_scans() {
     let file = home.join(".config/disk-cleanup/config.toml");
     disk_cleanup::add_exclude(&file, &home, &home.join("skip/target")).unwrap();
     let text = String::from_utf8(run(&home, &["scan"], &[]).stdout).unwrap();
-    assert!(
-        text.contains(&home.join("keep/target").display().to_string()),
-        "{text}"
-    );
+    assert!(text.contains("~/keep/target"), "{text}");
     assert!(!text.contains("skip/target"), "{text}");
 }
