@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/reidg44/disk-cleanup/compare/v0.1.3...v0.1.4) - 2026-12-21
+
+### Other
+
+- Look up the latest release in the README's binary install steps
+
 ## [0.1.3](https://github.com/reidg44/disk-cleanup/compare/v0.1.2...v0.1.3) - 2026-12-21
 
 ### Other
