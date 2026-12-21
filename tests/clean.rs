@@ -155,6 +155,51 @@ fn trashing_moves_candidates_and_records_history() {
     );
 }
 
+#[test]
+fn a_candidate_gone_since_the_scan_is_already_gone_not_an_error() {
+    let (_dir, home) = sample_home();
+    let plan = plan(
+        scan(&home, &excludes(&home)),
+        &excludes(&home),
+        thirty_days_ago(),
+    );
+    let mut picked = plan.to_trash;
+    picked.extend(plan.left_out);
+    // Something else (a worktree cleanup, say) removes one after the scan.
+    fs::remove_dir_all(home.join("new/node_modules")).unwrap();
+    let trash = FakeTrash::new(home.join("fake-trash"));
+    let history = History::new(home.join("state/history.jsonl"));
+
+    let outcome = trash_candidates(picked, &trash, &history, &NoOwnerRunning, &never());
+
+    let gone: Vec<&Path> = outcome.gone.iter().map(|c| c.path.as_path()).collect();
+    assert_eq!(gone, [home.join("new/node_modules")]);
+    assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+    assert!(!outcome.had_errors(), "a gone candidate isn't an error");
+    assert!(
+        !trash
+            .asked
+            .borrow()
+            .contains(&home.join("new/node_modules")),
+        "the Trash isn't asked for it"
+    );
+    assert_eq!(outcome.trashed.len(), 1, "the rest still go");
+    let history_lines = fs::read_to_string(history.file()).unwrap();
+    assert!(
+        !history_lines.contains("new/node_modules"),
+        "{history_lines}"
+    );
+    let text = render_outcome(&outcome);
+    assert!(
+        text.contains(&format!(
+            "Already gone: {}",
+            home.join("new/node_modules").display()
+        )),
+        "{text}"
+    );
+    assert!(text.contains("Trashed 1 candidate,"), "{text}");
+}
+
 /// The folder trashed items sit in under `home`, as `restore` looks for it.
 fn trash_items(home: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {

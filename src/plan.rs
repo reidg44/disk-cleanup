@@ -72,6 +72,10 @@ pub struct TrashOutcome {
     pub in_use: Vec<Candidate>,
     /// Candidates skipped because their disk has no Trash of its own.
     pub other_disk: Vec<Candidate>,
+    /// Candidates no longer at their path when their turn came: something
+    /// else removed them after the scan (a worktree cleanup, say). Not an
+    /// error: there is nothing left to trash.
+    pub gone: Vec<Candidate>,
     /// Candidates that failed to trash, with the reason.
     pub failed: Vec<(Candidate, String)>,
     /// Trashed candidates whose history line couldn't be written, with the
@@ -109,6 +113,9 @@ impl TrashOutcome {
 /// A candidate that is in use is never trashed: one the scan marked in use,
 /// or one whose owner `owner_check` now finds running, or that a process now
 /// has a file open in (it may have started since the scan).
+///
+/// A candidate no longer at its path goes to [`TrashOutcome::gone`]
+/// without asking the Trash.
 pub fn trash_candidates(
     candidates: Vec<Candidate>,
     trasher: &dyn Trasher,
@@ -125,6 +132,14 @@ pub fn trash_candidates(
             outcome.not_reached.push(candidate);
             outcome.not_reached.extend(candidates);
             break;
+        }
+        if candidate
+            .path
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            outcome.gone.push(candidate);
+            continue;
         }
         if candidate.in_use
             || (!candidate.owners.is_empty()

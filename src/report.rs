@@ -104,8 +104,8 @@ pub fn render_dry_run(plan: &TrashPlan, dormant_days: u64) -> String {
     out
 }
 
-/// A `clean --trash` run: one row per candidate trashed, skipped, failed, or
-/// not reached because Ctrl-C stopped the run, then the summary, ending with
+/// A `clean --trash` run: one row per candidate trashed, skipped, already
+/// gone, failed, or not reached because Ctrl-C stopped the run, then the summary, ending with
 /// "Empty the Trash to free <size>".
 #[must_use]
 pub fn render_outcome(outcome: &TrashOutcome) -> String {
@@ -122,6 +122,9 @@ pub fn render_outcome(outcome: &TrashOutcome) -> String {
     }
     for c in &outcome.other_disk {
         let _ = writeln!(out, "Can't trash (other disk): {}", c.path.display());
+    }
+    for c in &outcome.gone {
+        let _ = writeln!(out, "Already gone: {}", c.path.display());
     }
     for (c, why) in &outcome.failed {
         let _ = writeln!(out, "Couldn't trash {}: {why}", c.path.display());
