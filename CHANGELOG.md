@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/reidg44/disk-cleanup/compare/v0.1.2...v0.1.3) - 2026-12-21
+
+### Other
+
+- Re-record the README screenshots with the readable picker colors
+- Merge remote-tracking branch 'origin/treemap-contrast' into readme-screenshots
+- Make the picker's cursor bar readable under pastel terminal themes
+- Add an app cache that is not in use to the screenshot demo
+- Make treemap labels readable under pastel terminal themes
+- Rewrite the README with screenshots, features, and full install steps
+- Show paths under your home folder as ~/ in scan, clean's dry run, and the picker
+
 ## [0.1.2](https://github.com/reidg44/disk-cleanup/compare/v0.1.1...v0.1.2) - 2026-12-21
 
 ### Other
