@@ -89,6 +89,11 @@ row can't be ticked), driven by
   `src/snapshots/`. A changed screen fails `just test`; review it with
   `just snap` (needs `cargo install cargo-insta`). The event loop
   (`tui::run`) needs a real terminal and no test reaches it.
+- A new picker key goes in four places: the footer legend (every width
+  tier in `hint_tiers`, or `treemap_hint_line`; each tier must still fit
+  its width, the last one `MIN_WIDTH`), the help screen (`help_keys`), the
+  README keys table, and a test that the legend names it at every width.
+  Keys must exist on a laptop keyboard: no PgUp/PgDn/Home/End, no vim keys.
 - Never call `clean --trash` against the real Trash in tests: use a fake
   `Trasher` (see `tests/clean.rs`). `no_source_file_deletes_permanently`
   fails the build on any `remove_*` call in `src/`.

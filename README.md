@@ -79,6 +79,7 @@ cursor and why it is or isn't pre-ticked.
 | ↑ ↓ | move |
 | ← → | fold or unfold a group |
 | Space | tick or untick a row, or a whole group on its header |
+| Shift ↑ ↓ | move and tick every row you pass (never unticks; skips in-use rows) |
 | `a` / `n` | tick every build artifact and tool cache (in `restore`, every row that can go back) / untick everything |
 | `/` | filter by path (Enter keeps it, Esc clears it) |
 | Enter | open the confirm dialog ("Trash N candidates" or, in `restore`, "Restore N candidates") |
