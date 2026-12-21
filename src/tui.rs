@@ -1,6 +1,7 @@
 //! The full-screen picker: the terminal side of [`Picker`].
 //!
-//! [`to_key`] turns a terminal key event into a [`Key`], [`Screen`] adds the
+//! [`to_key`] turns a terminal key event into a [`Key`] and [`to_mouse`] a
+//! mouse event into a [`Mouse`] (#44); [`Screen`] adds the
 //! confirm dialog (#20), the help screen (#25) and the too-small screen to
 //! the picker's state, and
 //! [`draw`] renders it all in the A+ layout (#18) with named ANSI colors only,
@@ -15,8 +16,12 @@ use std::path::{Path, PathBuf};
 
 use ratatui::DefaultTerminal;
 use ratatui::Frame;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::crossterm::execute;
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
@@ -68,6 +73,46 @@ pub fn to_key(event: &KeyEvent) -> Option<Key> {
     })
 }
 
+/// A mouse event the picker reacts to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mouse {
+    /// The left button pressed on cell (`x`, `y`), with Shift held or not.
+    Click {
+        /// The cell's column.
+        x: u16,
+        /// The cell's line.
+        y: u16,
+        /// Whether Shift was held.
+        shift: bool,
+    },
+    /// The wheel turned up (away from the user).
+    ScrollUp,
+    /// The wheel turned down.
+    ScrollDown,
+}
+
+/// The mouse event a terminal mouse event stands for, or `None` for one the
+/// picker ignores (moves, drags, releases, other buttons).
+#[must_use]
+pub fn to_mouse(event: &MouseEvent) -> Option<Mouse> {
+    match event.kind {
+        MouseEventKind::Down(MouseButton::Left) => Some(Mouse::Click {
+            x: event.column,
+            y: event.row,
+            shift: event.modifiers.contains(KeyModifiers::SHIFT),
+        }),
+        MouseEventKind::ScrollUp => Some(Mouse::ScrollUp),
+        MouseEventKind::ScrollDown => Some(Mouse::ScrollDown),
+        _ => None,
+    }
+}
+
+/// The message when `m` turns the mouse off.
+pub const MOUSE_OFF_MESSAGE: &str = "Mouse off: drag to select text. m turns it back on.";
+
+/// The message when `m` turns the mouse back on.
+pub const MOUSE_ON_MESSAGE: &str = "Mouse on: click ticks, Shift-click ticks a range, wheel moves.";
+
 /// What the full-screen picker does after a key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -93,6 +138,14 @@ pub struct Screen {
     helping: bool,
     /// The path the exclude prompt asks about, while it is open.
     excluding: Option<PathBuf>,
+    /// Whether the picker captures the mouse (`m` switches it).
+    mouse: bool,
+    /// The screen's size, from [`Screen::set_screen_size`].
+    size: (u16, u16),
+    /// The first visible entry shown at the top of the Candidates box. It
+    /// moves only to keep the cursor in view, so a click doesn't scroll
+    /// the list under the pointer.
+    top: usize,
 }
 
 impl Screen {
@@ -104,7 +157,68 @@ impl Screen {
             confirming: false,
             helping: false,
             excluding: None,
+            mouse: true,
+            size: (0, 0),
+            top: 0,
         }
+    }
+
+    /// Whether the picker captures the mouse. It starts on; `m` switches
+    /// it, and while it is off the terminal's own drag-to-select works.
+    #[must_use]
+    pub fn is_mouse_on(&self) -> bool {
+        self.mouse
+    }
+
+    /// Moves the list's stored top only as far as it takes to show the
+    /// cursor, so it is where [`draw`] draws it.
+    fn follow_cursor(&mut self) {
+        self.top = self.shown_top();
+    }
+
+    /// The list's first shown entry, as [`draw`] shows it now.
+    fn shown_top(&self) -> usize {
+        list_top(
+            self.top,
+            self.picker.cursor(),
+            self.picker.visible().len(),
+            usize::from(list_inner(self.size.0, self.size.1).height),
+        )
+    }
+
+    /// The entry of [`Picker::visible`] drawn at cell (`x`, `y`) of the
+    /// Candidates box, if any.
+    fn entry_at(&self, x: u16, y: u16) -> Option<usize> {
+        let inner = list_inner(self.size.0, self.size.1);
+        inner
+            .contains(Position::new(x, y))
+            .then(|| self.shown_top() + usize::from(y - inner.y))
+    }
+
+    /// Reacts to one mouse event while the mouse is on: a click in the
+    /// Candidates box acts on the entry drawn there ([`Picker::click`]), a
+    /// click in the treemap on the block drawn there
+    /// ([`Picker::click_treemap`]), and the wheel moves the cursor. With
+    /// the mouse off, a dialog or the help screen open, or the screen too
+    /// small, nothing happens: a stray click never trashes.
+    pub fn handle_mouse(&mut self, mouse: Mouse, too_small: bool) {
+        if too_small || !self.mouse || self.helping || self.confirming || self.excluding.is_some() {
+            return;
+        }
+        self.follow_cursor();
+        match mouse {
+            Mouse::ScrollUp => self.picker.scroll(false),
+            Mouse::ScrollDown => self.picker.scroll(true),
+            Mouse::Click { x, y, shift } if self.picker.is_treemap() => {
+                self.picker.click_treemap(x, y, shift);
+            }
+            Mouse::Click { x, y, shift } => {
+                if let Some(at) = self.entry_at(x, y) {
+                    self.picker.click(at, shift);
+                }
+            }
+        }
+        self.follow_cursor();
     }
 
     /// The path the exclude prompt asks about, while it is open.
@@ -143,6 +257,8 @@ impl Screen {
     /// Tells the picker the screen's size, so arrows in the treemap move
     /// between the blocks as they are drawn there.
     pub fn set_screen_size(&mut self, width: u16, height: u16) {
+        self.follow_cursor();
+        self.size = (width, height);
         self.picker
             .set_treemap_area(treemap_blocks_area(width, height));
     }
@@ -161,8 +277,17 @@ impl Screen {
     /// any other key cancels. `h` opens the help screen
     /// (unless a filter is being typed, where it is part of the filter); any
     /// key but Ctrl-C then only closes it, and Ctrl-C quits. In the treemap
-    /// (`t`, see [`Picker::handle`]) `x` does nothing.
+    /// (`t`, see [`Picker::handle`]) `x` does nothing. `m` turns the mouse
+    /// off and on (not while typing a filter).
     pub fn handle(&mut self, key: Key, too_small: bool) -> Outcome {
+        self.follow_cursor();
+        let outcome = self.handle_key(key, too_small);
+        self.follow_cursor();
+        outcome
+    }
+
+    /// [`Screen::handle`], before the list's scroll follows the cursor.
+    fn handle_key(&mut self, key: Key, too_small: bool) -> Outcome {
         if too_small {
             return match key {
                 Key::Char('q') | Key::CtrlC => Outcome::Quit,
@@ -196,6 +321,18 @@ impl Screen {
             self.helping = true;
             return Outcome::Continue;
         }
+        if key == Key::Char('m') && !self.picker.is_typing_filter() {
+            self.mouse = !self.mouse;
+            self.picker.set_message(
+                if self.mouse {
+                    MOUSE_ON_MESSAGE
+                } else {
+                    MOUSE_OFF_MESSAGE
+                }
+                .to_owned(),
+            );
+            return Outcome::Continue;
+        }
         if key == Key::Char('x')
             && !self.picker.is_typing_filter()
             && !self.picker.is_treemap()
@@ -227,8 +364,9 @@ pub fn too_small(width: u16, height: u16) -> bool {
 /// excludes when the user confirms the exclude prompt.
 ///
 /// The terminal is restored before this returns, on every path, and on a
-/// panic too (`ratatui::try_init` installs a hook), so whatever runs next
-/// prints to a normal terminal.
+/// panic too (`ratatui::try_init` installs a hook, and so does this, for
+/// the mouse), so whatever runs next prints to a normal terminal with the
+/// mouse its own again.
 ///
 /// # Errors
 /// When the terminal can't be set up, drawn, or read.
@@ -237,29 +375,66 @@ pub fn run(
     exclude: &dyn Fn(&Path) -> Result<(), String>,
 ) -> io::Result<Option<Vec<Candidate>>> {
     let mut terminal = ratatui::try_init()?;
-    let result = event_loop(&mut terminal, Screen::new(picker), exclude);
+    release_mouse_on_panic();
+    let result = execute!(io::stdout(), EnableMouseCapture)
+        .and_then(|()| event_loop(&mut terminal, Screen::new(picker), exclude));
+    // Off whatever `m` left it at: turning it off twice is harmless.
+    let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
     result
 }
 
-/// Draws, reads a key, and hands it to the screen, until it trashes or
-/// quits. A resize just redraws.
+/// Adds a panic hook that turns mouse capture off, then runs the hook that
+/// was there (ratatui's, which restores the rest of the terminal).
+fn release_mouse_on_panic() {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(io::stdout(), DisableMouseCapture);
+        hook(info);
+    }));
+}
+
+/// Draws, reads a key or mouse event, and hands it to the screen, until it
+/// trashes or quits. A resize just redraws; mouse moves and drags are read
+/// and dropped without a redraw.
 fn event_loop(
     terminal: &mut DefaultTerminal,
     mut screen: Screen,
     exclude: &dyn Fn(&Path) -> Result<(), String>,
 ) -> io::Result<Option<Vec<Candidate>>> {
+    terminal.draw(|frame| draw(frame, &screen))?;
     loop {
-        terminal.draw(|frame| draw(frame, &screen))?;
-        let Event::Key(event) = event::read()? else {
-            continue;
+        let key = match event::read()? {
+            Event::Key(event) => to_key(&event),
+            Event::Mouse(event) => {
+                if let Some(mouse) = to_mouse(&event) {
+                    let size = terminal.size()?;
+                    screen.set_screen_size(size.width, size.height);
+                    screen.handle_mouse(mouse, too_small(size.width, size.height));
+                    terminal.draw(|frame| draw(frame, &screen))?;
+                }
+                continue;
+            }
+            Event::Resize(..) => None,
+            _ => continue,
         };
-        let Some(key) = to_key(&event) else {
+        let Some(key) = key else {
+            terminal.draw(|frame| draw(frame, &screen))?;
             continue;
         };
         let size = terminal.size()?;
         screen.set_screen_size(size.width, size.height);
-        match screen.handle(key, too_small(size.width, size.height)) {
+        let mouse_was_on = screen.is_mouse_on();
+        let outcome = screen.handle(key, too_small(size.width, size.height));
+        if screen.is_mouse_on() != mouse_was_on {
+            if screen.is_mouse_on() {
+                execute!(io::stdout(), EnableMouseCapture)?;
+            } else {
+                execute!(io::stdout(), DisableMouseCapture)?;
+            }
+        }
+        terminal.draw(|frame| draw(frame, &screen))?;
+        match outcome {
             Outcome::Continue => {}
             Outcome::Chosen(chosen) => return Ok(Some(chosen)),
             Outcome::Exclude(path) => {
@@ -282,11 +457,11 @@ pub fn draw(frame: &mut Frame, screen: &Screen) {
     let picker = &screen.picker;
     if picker.is_treemap() {
         let [title, map, hints] = treemap_screen_areas(area);
-        frame.render_widget(title_line(picker), title);
+        frame.render_widget(title_line(picker, screen.mouse), title);
         draw_treemap(frame, picker, map);
         frame.render_widget(treemap_hint_line(picker), hints);
     } else {
-        draw_list_screen(frame, picker, area);
+        draw_list_screen(frame, screen, area);
     }
     if screen.confirming {
         draw_dialog(frame, picker, area);
@@ -301,18 +476,55 @@ pub fn draw(frame: &mut Frame, screen: &Screen) {
 
 /// The list screen in the A+ layout: title, Candidates box, Details box,
 /// hints.
-fn draw_list_screen(frame: &mut Frame, picker: &Picker, area: Rect) {
-    let [title, list, details, hints] = Layout::vertical([
+fn draw_list_screen(frame: &mut Frame, screen: &Screen, area: Rect) {
+    let picker = &screen.picker;
+    let [title, list, details, hints] = list_screen_areas(area);
+    frame.render_widget(title_line(picker, screen.mouse), title);
+    draw_list(frame, picker, screen.top, list);
+    draw_details(frame, picker, details);
+    frame.render_widget(hint_line(picker, hints.width), hints);
+}
+
+/// The list screen's title line, Candidates box, Details box, and hint
+/// line.
+fn list_screen_areas(area: Rect) -> [Rect; 4] {
+    Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(3),
         Constraint::Length(5),
         Constraint::Length(1),
     ])
-    .areas(area);
-    frame.render_widget(title_line(picker), title);
-    draw_list(frame, picker, list);
-    draw_details(frame, picker, details);
-    frame.render_widget(hint_line(picker, hints.width), hints);
+    .areas(area)
+}
+
+/// The Candidates box's border.
+fn list_border() -> Block<'static> {
+    Block::bordered()
+        .border_style(Style::new().cyan())
+        .title(Line::from(" Candidates ").bold())
+}
+
+/// Where the Candidates box's lines go on a `width` x `height` screen.
+fn list_inner(width: u16, height: u16) -> Rect {
+    let [_, list, _, _] = list_screen_areas(Rect::new(0, 0, width, height));
+    list_border().inner(list)
+}
+
+/// The first entry the Candidates box shows: `top` as it was, moved only as
+/// far as it takes to show the cursor, and not past the end of a list of
+/// `len` entries. With no room (`height` 0) it stays.
+fn list_top(top: usize, cursor: usize, len: usize, height: usize) -> usize {
+    if height == 0 {
+        return top;
+    }
+    let top = top.min(len.saturating_sub(height));
+    if cursor < top {
+        cursor
+    } else if cursor >= top + height {
+        cursor + 1 - height
+    } else {
+        top
+    }
 }
 
 /// The treemap screen's title line, map, and hint line.
@@ -461,8 +673,8 @@ fn short_name(path: &Path) -> String {
     parts.into_iter().rev().collect::<Vec<_>>().join("/")
 }
 
-/// The treemap's hint line: moving, ticking, trashing, going back, and
-/// help. 55 columns, so it fits [`MIN_WIDTH`].
+/// The treemap's hint line: moving, ticking, trashing, going back, the
+/// mouse, and help. 58 columns, so it fits [`MIN_WIDTH`].
 fn treemap_hint_line(picker: &Picker) -> Line<'static> {
     if let Some(message) = picker.message() {
         return Line::from(message.to_owned()).yellow();
@@ -480,6 +692,8 @@ fn treemap_hint_line(picker: &Picker) -> Line<'static> {
         words("/"),
         key("Esc"),
         words(" list  "),
+        key("m"),
+        words("  "),
         key("h"),
         words(" help"),
     ];
@@ -490,13 +704,13 @@ fn treemap_hint_line(picker: &Picker) -> Line<'static> {
 }
 
 /// "disk-cleanup clean" (or "restore") on cyan, then the ticked count and
-/// size.
-fn title_line(picker: &Picker) -> Line<'static> {
+/// size, and "mouse off" while `m` has turned it off.
+fn title_line(picker: &Picker, mouse_on: bool) -> Line<'static> {
     let command = match picker.purpose() {
         Purpose::Trash => " disk-cleanup clean ",
         Purpose::Restore => " disk-cleanup restore ",
     };
-    Line::from(vec![
+    let mut line = Line::from(vec![
         Span::raw(command).black().on_cyan(),
         Span::raw("  Ticked: "),
         Span::raw(format!(
@@ -506,21 +720,23 @@ fn title_line(picker: &Picker) -> Line<'static> {
         ))
         .green()
         .bold(),
-    ])
+    ]);
+    if !mouse_on {
+        line.push_span(Span::raw("  mouse off (m)").yellow().bold());
+    }
+    line
 }
 
-/// The Candidates box: group headers and rows, scrolled to keep the cursor
-/// in view.
-fn draw_list(frame: &mut Frame, picker: &Picker, area: Rect) {
-    let block = Block::bordered()
-        .border_style(Style::new().cyan())
-        .title(Line::from(" Candidates ").bold());
+/// The Candidates box: group headers and rows from `top` on, moved only as
+/// far as it takes to keep the cursor in view ([`list_top`]).
+fn draw_list(frame: &mut Frame, picker: &Picker, top: usize, area: Rect) {
+    let block = list_border();
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let entries = picker.visible();
     let height = usize::from(inner.height);
     let width = usize::from(inner.width);
-    let first = picker.cursor().saturating_sub(height.saturating_sub(1));
+    let first = list_top(top, picker.cursor(), entries.len(), height);
     let lines: Vec<Line> = entries
         .iter()
         .enumerate()
@@ -828,8 +1044,8 @@ fn hint_tiers(purpose: Purpose) -> Vec<Vec<Span<'static>>> {
     }
 }
 
-/// `clean`'s key hints: 95, 76 and 60 columns, every one names `t` and
-/// `⇧↑↓`.
+/// `clean`'s key hints, widest first. Every one names `t`, `⇧↑↓` and `m`
+/// (the mouse), and the last fits [`MIN_WIDTH`].
 fn trash_hint_tiers() -> Vec<Vec<Span<'static>>> {
     let key = |s: &'static str| Span::raw(s).cyan().bold();
     let words = |s: &'static str| Span::raw(s).dim();
@@ -849,6 +1065,8 @@ fn trash_hint_tiers() -> Vec<Vec<Span<'static>>> {
             words(" filter  "),
             key("t"),
             words(" treemap  "),
+            key("m"),
+            words(" mouse  "),
             key("Enter"),
             words(" trash…  "),
             key("q"),
@@ -871,6 +1089,32 @@ fn trash_hint_tiers() -> Vec<Vec<Span<'static>>> {
             words(" filter  "),
             key("t"),
             words(" map  "),
+            key("m"),
+            words(" mouse  "),
+            key("Enter"),
+            words(" trash…  "),
+            key("q"),
+            words("  "),
+            key("h"),
+            words(" help"),
+        ],
+        vec![
+            key("↑↓←→"),
+            words("  "),
+            key("Space"),
+            words("/"),
+            key("⇧↑↓"),
+            words(" tick  "),
+            key("a"),
+            words("/"),
+            key("n"),
+            words(" all/none  "),
+            key("/"),
+            words(" filter  "),
+            key("t"),
+            words(" map  "),
+            key("m"),
+            words("  "),
             key("Enter"),
             words(" trash…  "),
             key("q"),
@@ -888,9 +1132,11 @@ fn trash_hint_tiers() -> Vec<Vec<Span<'static>>> {
             key("a n"),
             words("  "),
             key("/"),
-            words(" filter  "),
+            words("  "),
             key("t"),
             words(" map  "),
+            key("m"),
+            words("  "),
             key("Enter"),
             words("  "),
             key("q"),
@@ -901,7 +1147,8 @@ fn trash_hint_tiers() -> Vec<Vec<Span<'static>>> {
     ]
 }
 
-/// `restore`'s key hints, widest first; every one names `⇧↑↓`.
+/// `restore`'s key hints, widest first. Both name `⇧↑↓` and `m`, and the
+/// last fits [`MIN_WIDTH`].
 fn restore_hint_tiers() -> Vec<Vec<Span<'static>>> {
     let key = |s: &'static str| Span::raw(s).cyan().bold();
     let words = |s: &'static str| Span::raw(s).dim();
@@ -919,6 +1166,8 @@ fn restore_hint_tiers() -> Vec<Vec<Span<'static>>> {
             words(" all/none  "),
             key("/"),
             words(" filter  "),
+            key("m"),
+            words(" mouse  "),
             key("Enter"),
             words(" restore…  "),
             key("q"),
@@ -928,19 +1177,21 @@ fn restore_hint_tiers() -> Vec<Vec<Span<'static>>> {
         ],
         vec![
             key("↑↓←→"),
-            words(" · "),
+            words("  "),
             key("Space"),
             words("/"),
             key("⇧↑↓"),
-            words(" tick · "),
+            words(" tick  "),
             key("a n"),
-            words(" · "),
+            words("  "),
             key("/"),
-            words(" filter · "),
+            words(" filter  "),
+            key("m"),
+            words("  "),
             key("Enter"),
-            words(" · "),
+            words("  "),
             key("q"),
-            words(" · "),
+            words("  "),
             key("h"),
             words(" help"),
         ],
@@ -1161,6 +1412,15 @@ fn help_keys(restoring: bool) -> Vec<Line<'static>> {
             words("  "),
             key("Shift ↑↓"),
             words(" tick every row you pass"),
+        ]),
+        Line::from(vec![
+            words("  "),
+            key("Click"),
+            words(" tick  "),
+            key("Shift-click"),
+            words(" tick a range  "),
+            key("m"),
+            words(" mouse on/off"),
         ]),
         Line::from(vec![
             words("  "),
@@ -2040,7 +2300,7 @@ mod tests {
 
     #[test]
     fn the_clean_hint_line_names_t_at_every_width() {
-        for width in [MIN_WIDTH, 64, 79, 80, 90, 91, 100] {
+        for width in [MIN_WIDTH, 64, 79, 80, 90, 91, 100, 110] {
             let line = hints(width);
             assert!(
                 line.contains("t map") || line.contains("t treemap"),
@@ -2048,7 +2308,7 @@ mod tests {
             );
         }
         assert!(
-            hints(100).contains("t treemap"),
+            hints(110).contains("t treemap"),
             "the wide form says treemap"
         );
         let terminal = render(&restore_screen(&[]), 100, 24);
@@ -2081,5 +2341,253 @@ mod tests {
                 "restore {width}: {line:?}"
             );
         }
+    }
+
+    // The mouse (#44).
+
+    fn mouse(kind: MouseEventKind, modifiers: KeyModifiers) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column: 7,
+            row: 3,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn to_mouse_maps_left_clicks_and_the_wheel_only() {
+        let click = |shift| Some(Mouse::Click { x: 7, y: 3, shift });
+        let left = MouseEventKind::Down(MouseButton::Left);
+        assert_eq!(to_mouse(&mouse(left, KeyModifiers::NONE)), click(false));
+        assert_eq!(to_mouse(&mouse(left, KeyModifiers::SHIFT)), click(true));
+        assert_eq!(
+            to_mouse(&mouse(MouseEventKind::ScrollUp, KeyModifiers::NONE)),
+            Some(Mouse::ScrollUp)
+        );
+        assert_eq!(
+            to_mouse(&mouse(MouseEventKind::ScrollDown, KeyModifiers::NONE)),
+            Some(Mouse::ScrollDown)
+        );
+        for kind in [
+            MouseEventKind::Moved,
+            MouseEventKind::Drag(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+            MouseEventKind::Down(MouseButton::Right),
+            MouseEventKind::ScrollLeft,
+        ] {
+            assert_eq!(to_mouse(&mouse(kind, KeyModifiers::NONE)), None, "{kind:?}");
+        }
+    }
+
+    /// A screen of `width` x `height` after `keys`.
+    fn sized(width: u16, height: u16, keys: &[Key]) -> Screen {
+        let mut screen = Screen::new(sample());
+        screen.set_screen_size(width, height);
+        for &key in keys {
+            screen.handle(key, false);
+        }
+        screen
+    }
+
+    /// Clicks where `text` is drawn on `screen` at its size.
+    fn click_on(screen: &mut Screen, text: &str, shift: bool) {
+        let (width, height) = screen.size;
+        let terminal = render(screen, width, height);
+        let (x, y) = find(terminal.backend().buffer(), text);
+        screen.handle_mouse(Mouse::Click { x, y, shift }, false);
+    }
+
+    fn cursor_path(screen: &Screen) -> String {
+        screen
+            .picker()
+            .cursor_row()
+            .map_or_else(String::new, |r| r.candidate.path.display().to_string())
+    }
+
+    fn is_ticked(screen: &Screen, end: &str) -> bool {
+        screen
+            .picker()
+            .ticked()
+            .iter()
+            .any(|c| c.path.ends_with(end))
+    }
+
+    #[test]
+    fn a_click_on_a_drawn_row_ticks_that_row() {
+        let mut screen = sized(80, 24, &[]);
+        click_on(&mut screen, "site/node_modules", false);
+        assert_eq!(cursor_path(&screen), "/Users/me/projects/site/node_modules");
+        assert!(is_ticked(&screen, "site/node_modules"));
+        click_on(&mut screen, "photo-sorter", false);
+        assert!(!is_ticked(&screen, "photo-sorter"));
+        click_on(&mut screen, ".cargo/registry", false);
+        assert_eq!(
+            screen.picker().message(),
+            Some(crate::picker::IN_USE_MESSAGE)
+        );
+        assert!(!is_ticked(&screen, ".cargo/registry"));
+        click_on(&mut screen, "▾ Tool caches", false);
+        assert!(!is_ticked(&screen, "pip"), "the header unticks its group");
+    }
+
+    #[test]
+    fn shift_click_on_drawn_rows_ticks_the_run_between() {
+        let mut screen = sized(80, 24, &[Key::Char('n')]);
+        click_on(&mut screen, "old-game", false);
+        click_on(&mut screen, "ubuntu", true);
+        let ticked: Vec<_> = screen
+            .picker()
+            .ticked()
+            .into_iter()
+            .map(|c| c.path)
+            .collect();
+        assert_eq!(ticked.len(), 6, "every row but the in-use one: {ticked:?}");
+        assert!(!is_ticked(&screen, ".cargo/registry"), "in use");
+    }
+
+    #[test]
+    fn clicks_hit_the_drawn_row_when_the_list_is_scrolled() {
+        // 64x18 shows 9 list lines; the sample has 11 entries.
+        let mut screen = sized(64, 18, &[Key::Down; 10]);
+        let terminal = render(&screen, 64, 18);
+        assert!(try_find(terminal.backend().buffer(), "old-game", 0).is_none());
+        click_on(&mut screen, "/pip", false);
+        assert_eq!(cursor_path(&screen), "/Users/me/Library/Caches/pip");
+        assert!(!is_ticked(&screen, "pip"));
+        // The list didn't move under the pointer: the same place again
+        // is the same row.
+        click_on(&mut screen, "/pip", false);
+        assert!(is_ticked(&screen, "pip"));
+        assert_eq!(cursor_path(&screen), "/Users/me/Library/Caches/pip");
+    }
+
+    #[test]
+    fn the_wheel_moves_the_cursor_and_the_list_follows() {
+        let mut screen = sized(64, 18, &[]);
+        for _ in 0..12 {
+            screen.handle_mouse(Mouse::ScrollDown, false);
+        }
+        assert_eq!(screen.picker().cursor(), 10, "it stops at the end");
+        let terminal = render(&screen, 64, 18);
+        let buffer = terminal.backend().buffer();
+        let (_, y) = find(buffer, "ubuntu");
+        assert_eq!(buffer[(2, y)].bg, Color::Blue, "the cursor's row is drawn");
+        screen.handle_mouse(Mouse::ScrollUp, false);
+        assert_eq!(screen.picker().cursor(), 9);
+    }
+
+    #[test]
+    fn clicks_off_the_list_and_in_dialogs_do_nothing() {
+        let before = sized(80, 24, &[]).picker().ticked();
+        // The Details box, the title, and the borders.
+        let mut screen = sized(80, 24, &[]);
+        for (x, y) in [(5, 20), (5, 0), (0, 5), (5, 1)] {
+            screen.handle_mouse(Mouse::Click { x, y, shift: false }, false);
+        }
+        assert_eq!(
+            (screen.picker().ticked(), screen.picker().cursor()),
+            (before.clone(), 0)
+        );
+        // Every dialog, and a too-small screen: a stray click never acts.
+        for keys in [
+            &[Key::Enter][..],
+            &[Key::Char('h')],
+            &[Key::Down, Key::Char('x')],
+            &[],
+        ] {
+            let mut screen = sized(80, 24, keys);
+            let too_small = keys.is_empty();
+            for mouse in [
+                Mouse::Click {
+                    x: 30,
+                    y: 11,
+                    shift: false,
+                },
+                Mouse::Click {
+                    x: 30,
+                    y: 3,
+                    shift: true,
+                },
+                Mouse::ScrollDown,
+            ] {
+                screen.handle_mouse(mouse, too_small);
+            }
+            assert_eq!(screen.picker().ticked(), before, "{keys:?}");
+            assert_eq!(screen.is_confirming(), keys == [Key::Enter]);
+            assert_eq!(screen.is_helping(), keys == [Key::Char('h')]);
+            assert_eq!(screen.excluding().is_some(), keys.len() == 2);
+        }
+    }
+
+    #[test]
+    fn m_turns_the_mouse_off_and_on() {
+        let mut screen = sized(80, 24, &[]);
+        assert!(screen.is_mouse_on(), "it starts on");
+        assert_eq!(screen.handle(Key::Char('m'), false), Outcome::Continue);
+        assert!(!screen.is_mouse_on());
+        let terminal = render(&screen, 80, 24);
+        let buffer = terminal.backend().buffer();
+        find(buffer, "mouse off (m)");
+        find(buffer, MOUSE_OFF_MESSAGE);
+        insta::assert_snapshot!("80x24_mouse_off", terminal.backend());
+        click_on(&mut screen, "site/node_modules", false);
+        screen.handle_mouse(Mouse::ScrollDown, false);
+        assert!(!is_ticked(&screen, "site/node_modules"));
+        assert_eq!(screen.picker().cursor(), 0, "off, the mouse does nothing");
+        screen.handle(Key::Char('m'), false);
+        assert!(screen.is_mouse_on());
+        let terminal = render(&screen, 80, 24);
+        assert!(try_find(terminal.backend().buffer(), "mouse off", 0).is_none());
+        find(terminal.backend().buffer(), MOUSE_ON_MESSAGE);
+        // While typing a filter, m is filter text.
+        let screen = sized(80, 24, &[Key::Char('/'), Key::Char('m')]);
+        assert!(screen.is_mouse_on());
+        assert_eq!(screen.picker().filter(), "m");
+        // In the treemap and restore it works too.
+        let mut screen = treemap_screen(&[Key::Char('t'), Key::Char('m')]);
+        assert!(!screen.is_mouse_on());
+        assert!(screen.picker().is_treemap());
+        screen.handle(Key::Esc, false);
+        let screen = restore_screen(&[Key::Char('m')]);
+        assert!(!screen.is_mouse_on());
+    }
+
+    #[test]
+    fn clicks_in_the_treemap_tick_blocks_and_the_more_block_says_why_not() {
+        let mut screen = treemap_screen(&[Key::Char('t')]);
+        click_on(&mut screen, "✓ old-game/target", false);
+        assert_eq!(cursor_path(&screen), "/Users/me/projects/old-game/target");
+        assert!(!is_ticked(&screen, "old-game/target"));
+        assert!(screen.picker().is_treemap());
+        click_on(&mut screen, "old-game/target", false);
+        assert!(is_ticked(&screen, "old-game/target"));
+        click_on(&mut screen, "5 more", false);
+        assert_eq!(screen.picker().message(), Some(crate::picker::MORE_MESSAGE));
+        // The wheel does nothing there.
+        let cursor = screen.picker().cursor();
+        screen.handle_mouse(Mouse::ScrollDown, false);
+        assert_eq!(screen.picker().cursor(), cursor);
+    }
+
+    #[test]
+    fn the_hint_lines_name_m_at_every_width() {
+        for width in [MIN_WIDTH, 64, 79, 80, 90, 100, 110] {
+            let line = hints(width);
+            assert!(line.contains(" m "), "{width}: {line:?}");
+            let terminal = render(&restore_screen(&[]), width, 24);
+            let buffer = terminal.backend().buffer();
+            let line: String = (0..width).map(|x| buffer[(x, 23)].symbol()).collect();
+            assert!(line.contains(" m "), "restore {width}: {line:?}");
+        }
+        assert!(hints(110).contains("m mouse"), "the wide form says mouse");
+        let tiers = hint_tiers(Purpose::Trash);
+        assert!(Line::from(tiers.last().unwrap().clone()).width() <= usize::from(MIN_WIDTH));
+        let tiers = hint_tiers(Purpose::Restore);
+        assert!(Line::from(tiers.last().unwrap().clone()).width() <= usize::from(MIN_WIDTH));
+        let screen = treemap_screen(&[Key::Char('t')]);
+        let line = treemap_hint_line(screen.picker());
+        assert!(line.width() <= usize::from(MIN_WIDTH), "{}", line.width());
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(text.contains(" m "), "{text:?}");
     }
 }

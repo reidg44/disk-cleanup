@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 
 use crate::plan::TrashPlan;
 use crate::restore::{Restorability, Restorable};
@@ -131,6 +131,9 @@ pub struct Picker {
     /// Whether the treemap's cursor is on the `N more` block. The list's
     /// cursor stays where it was.
     on_more_block: bool,
+    /// The row last clicked, by index in [`Picker::rows`]: where a
+    /// Shift-click's run starts.
+    anchor: Option<usize>,
 }
 
 /// A key the full-screen picker reacts to. The terminal layer turns its own
@@ -409,6 +412,78 @@ impl Picker {
         Action::Continue
     }
 
+    /// A click on entry `at` of [`Picker::visible`]: moves the cursor there
+    /// and acts as Space does (a locked row shows its message). With
+    /// `shift`, it ticks every unlocked row from the row last clicked (or,
+    /// before any click, the cursor) to this entry, in either direction,
+    /// passing over headers; it never unticks. Past the list's end, or in
+    /// the treemap, nothing happens.
+    pub fn click(&mut self, at: usize, shift: bool) {
+        self.message = None;
+        let visible = self.visible();
+        let Some(&entry) = visible.get(at) else {
+            return;
+        };
+        if self.treemap {
+            return;
+        }
+        if shift {
+            let from = self
+                .anchor
+                .and_then(|a| visible.iter().position(|e| *e == Entry::Row(a)))
+                .unwrap_or(self.cursor)
+                .min(visible.len() - 1);
+            for e in &visible[from.min(at)..=from.max(at)] {
+                if let Entry::Row(i) = *e {
+                    self.tick_row(i);
+                }
+            }
+            self.cursor = at;
+            return;
+        }
+        self.cursor = at;
+        if let Entry::Row(i) = entry {
+            self.anchor = Some(i);
+        }
+        self.toggle_at_cursor();
+    }
+
+    /// A click on cell (`x`, `y`) of the treemap, in the area
+    /// [`Picker::set_treemap_area`] gave: on a candidate's block it moves
+    /// the cursor there and acts as Space does (with `shift`, it only
+    /// ticks, never unticks); on the `N more` block it moves there and
+    /// shows that block's message. Elsewhere, or in the list, nothing
+    /// happens.
+    pub fn click_treemap(&mut self, x: u16, y: u16, shift: bool) {
+        self.message = None;
+        if !self.treemap {
+            return;
+        }
+        let (order, tiles) = self.treemap_layout(self.treemap_area);
+        let at = Position::new(x, y);
+        if let Some(b) = tiles.blocks.iter().position(|r| r.contains(at)) {
+            self.on_more_block = false;
+            self.point_at(order[b]);
+            if shift {
+                self.tick_row(order[b]);
+            } else {
+                self.toggle_at_cursor();
+            }
+        } else if tiles.more.is_some_and(|r| r.contains(at)) {
+            self.on_more_block = true;
+            self.message = Some(MORE_MESSAGE.to_owned());
+        }
+    }
+
+    /// The scroll wheel: moves the list's cursor one entry down (or up).
+    /// In the treemap it does nothing.
+    pub fn scroll(&mut self, down: bool) {
+        self.message = None;
+        if !self.treemap {
+            self.navigate(if down { Key::Down } else { Key::Up });
+        }
+    }
+
     /// Moves the list's cursor to row `i`, opening its group if it is
     /// collapsed.
     fn point_at(&mut self, i: usize) {
@@ -532,10 +607,15 @@ impl Picker {
     /// nothing.
     fn tick_at_cursor(&mut self) {
         if let Some(Entry::Row(i)) = self.visible().get(self.cursor).copied() {
-            let row = &mut self.rows[i];
-            if row.lock.is_none() {
-                row.ticked = true;
-            }
+            self.tick_row(i);
+        }
+    }
+
+    /// Ticks row `i` (index in [`Picker::rows`]) unless it is locked.
+    fn tick_row(&mut self, i: usize) {
+        let row = &mut self.rows[i];
+        if row.lock.is_none() {
+            row.ticked = true;
         }
     }
 
@@ -658,6 +738,8 @@ impl Picker {
     /// the cursor on the list. Nothing happens when no row has that path.
     pub fn remove(&mut self, path: &std::path::Path) {
         self.rows.retain(|r| r.candidate.path != path);
+        // Row numbers past the removed row shift down.
+        self.anchor = None;
         self.clamp_cursor();
     }
 
@@ -1611,5 +1693,211 @@ mod tests {
         picker.set_treemap_area(Rect::default());
         picker.set_treemap_area(area);
         assert_eq!(picker.treemap_cursor(area), Some(TreemapCursor::Block(0)));
+    }
+
+    // The mouse (#44).
+
+    #[test]
+    fn a_click_moves_the_cursor_and_toggles_the_row() {
+        let mut picker = mixed();
+        picker.click(1, false);
+        assert_eq!(at_cursor(&picker), "/new/node_modules");
+        assert!(ticked_paths(&picker).contains(&"/new/node_modules".to_owned()));
+        picker.click(1, false);
+        assert!(!ticked_paths(&picker).contains(&"/new/node_modules".to_owned()));
+        picker.click(5, false);
+        assert_eq!(at_cursor(&picker), "/cargo/registry");
+        assert_eq!(picker.message(), Some(IN_USE_MESSAGE));
+        assert!(!ticked_paths(&picker).contains(&"/cargo/registry".to_owned()));
+        picker.click(6, false);
+        assert_eq!(picker.message(), None, "the next click clears it");
+    }
+
+    #[test]
+    fn a_click_on_a_header_toggles_the_group_as_space_does() {
+        let mut clicked = mixed();
+        let mut spaced = mixed();
+        for _ in 0..2 {
+            clicked.click(4, false);
+            press(&mut spaced, &[Key::Down; 4]);
+            spaced.handle(Key::Space);
+            press(&mut spaced, &[Key::Up; 4]);
+            assert_eq!(ticked_paths(&clicked), ticked_paths(&spaced));
+        }
+        clicked.click(0, false);
+        assert_eq!(at_cursor(&clicked), "# Build artifacts");
+        assert_eq!(clicked.group_stats(ClutterKind::BuildArtifact).ticked, 3);
+    }
+
+    #[test]
+    fn shift_click_ticks_the_run_from_the_last_clicked_row_in_either_direction() {
+        let mut picker = mixed();
+        picker.set_all(false);
+        picker.click(1, false);
+        picker.click(6, true);
+        assert_eq!(at_cursor(&picker), "/uv");
+        assert_eq!(
+            ticked_paths(&picker),
+            ["/new/node_modules", "/old/target", "/b/target", "/uv"],
+            "headers and the in-use row are passed over"
+        );
+        assert_eq!(picker.message(), None);
+        // Untick two rows, then Shift-click back up: it only ticks.
+        picker.click(3, false);
+        picker.click(2, false);
+        assert_eq!(ticked_paths(&picker), ["/new/node_modules", "/uv"]);
+        picker.click(8, true);
+        assert_eq!(
+            ticked_paths(&picker),
+            [
+                "/new/node_modules",
+                "/old/target",
+                "/b/target",
+                "/uv",
+                "/app/Cache"
+            ],
+            "from /old/target, the row last clicked, down: rows ticked again"
+        );
+        picker.set_all(false);
+        picker.click(6, false);
+        picker.click(1, true);
+        assert_eq!(
+            ticked_paths(&picker),
+            ["/new/node_modules", "/old/target", "/b/target", "/uv"]
+        );
+    }
+
+    #[test]
+    fn shift_click_before_any_click_starts_at_the_cursor() {
+        let mut picker = mixed();
+        picker.set_all(false);
+        press(&mut picker, &[Key::Down; 3]);
+        picker.click(1, true);
+        assert_eq!(
+            ticked_paths(&picker),
+            ["/new/node_modules", "/old/target", "/b/target"]
+        );
+        assert_eq!(picker.cursor(), 1);
+    }
+
+    #[test]
+    fn clicks_land_on_the_entry_shown_when_folded_or_filtered() {
+        let mut picker = mixed();
+        press(&mut picker, &[Key::Down, Key::Left]);
+        assert!(picker.is_collapsed(ClutterKind::BuildArtifact));
+        picker.click(3, false);
+        assert_eq!(at_cursor(&picker), "/uv");
+        assert!(!ticked_paths(&picker).contains(&"/uv".to_owned()));
+        let mut picker = mixed();
+        press(&mut picker, &[Key::Char('/')]);
+        press(
+            &mut picker,
+            &"target".chars().map(Key::Char).collect::<Vec<_>>(),
+        );
+        press(&mut picker, &[Key::Enter]);
+        picker.click(2, false);
+        assert_eq!(at_cursor(&picker), "/b/target");
+        assert_eq!(ticked_paths(&picker), ["/old/target", "/uv"]);
+    }
+
+    #[test]
+    fn a_click_past_the_end_does_nothing() {
+        let mut picker = mixed();
+        press(&mut picker, &[Key::Down]);
+        picker.click(9, false);
+        picker.click(40, true);
+        assert_eq!(picker.cursor(), 1);
+        assert_eq!(picker.ticked_count(), 3);
+    }
+
+    #[test]
+    fn the_wheel_moves_the_cursor_in_the_list_only() {
+        let mut picker = mixed();
+        picker.scroll(true);
+        picker.scroll(true);
+        assert_eq!(at_cursor(&picker), "/old/target");
+        picker.scroll(false);
+        assert_eq!(at_cursor(&picker), "/new/node_modules");
+        let mut picker = in_treemap();
+        picker.handle(Key::Right);
+        picker.scroll(true);
+        assert_eq!(at_cursor(&picker), "/cargo/registry");
+    }
+
+    /// The middle cell of block `b` in [`in_treemap`]'s layout.
+    fn block_center(picker: &Picker, b: usize) -> (u16, u16) {
+        let rect = picker.treemap_layout(MAP).1.blocks[b];
+        (rect.x + rect.width / 2, rect.y + rect.height / 2)
+    }
+
+    #[test]
+    fn a_click_on_a_block_moves_there_and_toggles_it() {
+        let mut picker = in_treemap();
+        let (x, y) = block_center(&picker, 1);
+        picker.click_treemap(x, y, false);
+        assert_eq!(at_cursor(&picker), "/new/node_modules");
+        assert!(ticked_paths(&picker).contains(&"/new/node_modules".to_owned()));
+        assert!(picker.is_treemap());
+        let (x, y) = block_center(&picker, 0);
+        picker.click_treemap(x, y, false);
+        assert_eq!(at_cursor(&picker), "/cargo/registry");
+        assert_eq!(picker.message(), Some(IN_USE_MESSAGE));
+        // Off every block (the area's far corner is a block's blank edge
+        // only when it is inside one): outside the area, nothing.
+        let ticked = picker.ticked_count();
+        picker.click_treemap(MAP.width + 5, MAP.height + 5, false);
+        assert_eq!(picker.ticked_count(), ticked);
+        assert_eq!(at_cursor(&picker), "/cargo/registry");
+    }
+
+    #[test]
+    fn a_click_on_the_more_block_shows_its_message() {
+        let mut picker = Picker::new(TrashPlan {
+            to_trash: vec![
+                candidate("/big", 1_000_000),
+                candidate("/tiny/1", 1),
+                candidate("/tiny/2", 1),
+            ],
+            left_out: Vec::new(),
+        });
+        let area = Rect::new(0, 0, 20, 4);
+        picker.set_treemap_area(area);
+        picker.handle(Key::Char('t'));
+        let more = picker.treemap_layout(area).1.more.expect("a more block");
+        let ticked = picker.ticked_count();
+        picker.click_treemap(more.x, more.y, false);
+        assert_eq!(picker.message(), Some(MORE_MESSAGE));
+        assert_eq!(picker.treemap_cursor(area), Some(TreemapCursor::More));
+        assert_eq!(picker.ticked_count(), ticked);
+    }
+
+    #[test]
+    fn shift_click_on_a_block_only_ticks() {
+        let mut picker = in_treemap();
+        let (x, y) = block_center(&picker, 2);
+        assert!(ticked_paths(&picker).contains(&"/old/target".to_owned()));
+        picker.click_treemap(x, y, true);
+        assert_eq!(at_cursor(&picker), "/old/target");
+        assert!(ticked_paths(&picker).contains(&"/old/target".to_owned()));
+        let (x, y) = block_center(&picker, 1);
+        picker.click_treemap(x, y, true);
+        assert!(ticked_paths(&picker).contains(&"/new/node_modules".to_owned()));
+        let (x, y) = block_center(&picker, 0);
+        picker.click_treemap(x, y, true);
+        assert!(!ticked_paths(&picker).contains(&"/cargo/registry".to_owned()));
+        assert_eq!(picker.message(), None, "no in-use message, as Shift+arrows");
+    }
+
+    #[test]
+    fn list_and_treemap_clicks_do_nothing_in_the_other_view() {
+        let mut picker = in_treemap();
+        picker.click(1, false);
+        assert_eq!(picker.ticked_count(), 3);
+        let mut picker = mixed();
+        picker.set_treemap_area(MAP);
+        let (x, y) = block_center(&picker, 1);
+        picker.click_treemap(x, y, false);
+        assert_eq!(picker.ticked_count(), 3);
+        assert_eq!(picker.cursor(), 0);
     }
 }

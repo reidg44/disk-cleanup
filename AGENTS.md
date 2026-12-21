@@ -41,9 +41,11 @@ artifacts, clutter). It deletes user files, so safety comes first.
   dormant projects); `src/picker.rs` is the picker's state (for `clean`, and for `restore`
 via `Picker::for_restore`: groups are clutter kinds or runs, and a locked
 row can't be ticked), driven by
-  keys (`Picker::handle`, no terminal needed, so it is unit-tested);
-  `src/tui.rs` is the full-screen picker on top of it (ratatui: key
-  mapping, confirm dialog, drawing, event loop); `src/treemap.rs` is the
+  keys (`Picker::handle`) and clicks (`click`, `click_treemap`, `scroll`),
+  no terminal needed, so it is unit-tested;
+  `src/tui.rs` is the full-screen picker on top of it (ratatui: key and
+  mouse mapping, confirm dialog, drawing, event loop; `Screen` maps a click
+  to the entry drawn there and keeps the list's scroll, `top`); `src/treemap.rs` is the
   treemap's pure layout (area + sizes → cell rects, `t` in the picker)
   and arrow moves between blocks (`nearest`); `Picker` is told the blocks'
   area (`set_treemap_area`, from `Screen::set_screen_size`); `src/tool_cache.rs`

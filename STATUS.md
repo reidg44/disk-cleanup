@@ -19,8 +19,8 @@ still stored as a secret. GitHub's workload federation for apps (Dec 2026
 preview) would remove the key, but only for organization-owned apps, and
 `reidg44` is a personal account.
 
-No ready tickets are left: v1 through #38 (moving and ticking in the
-treemap) is done, and `gh issue list --state closed` has the rest. Next:
+No ready tickets are left: v1 through #44 (mouse support in the picker)
+is done, and `gh issue list --state closed` has the rest. Next:
 `/reidg44-skills:generate-ideas` or `/reidg44-skills:new-ticket` for the
 next piece of work, then `/reidg44-skills:next-ticket`.
 
@@ -75,6 +75,22 @@ next piece of work, then `/reidg44-skills:next-ticket`.
 - v1 plan: parent issue #1.
 
 ## Notes for the next slices
+
+- The mouse (#44): `tui::run` turns mouse capture on, and off again on
+  every exit (a panic too: `release_mouse_on_panic`). `to_mouse` keeps left
+  clicks and the wheel only. `Screen::handle_mouse` maps a click to the
+  entry drawn there through `list_inner` (the same layout as
+  `draw_list_screen`) and `Screen::top`. `top` is the list's scroll: it
+  moves only to keep the cursor in view (`list_top`), so a click never
+  scrolls the list under the pointer. Keys scroll that way too now. Clicks
+  and the wheel do nothing while a dialog or help is open, or with the
+  mouse off (`m`). Shift-click (`Picker::click` with `shift`) ticks from
+  the last clicked row (`anchor`, cleared by `remove`) or the cursor. It
+  hasn't been checked in Terminal.app or iTerm2, which may keep
+  Shift-click for their own selection; the README says Shift ↑↓ does the
+  same there. The pty check sends SGR sequences (`\x1b[<0;x;yM`, +4 for
+  Shift, 65 for wheel down) and reads the screen with `pyte`
+  (`uv run --with pyte`).
 
 - The treemap (#35, #38): `t` in `clean`'s picker sets `Picker::is_treemap`.
   There arrows move between blocks (`treemap::nearest`: the closest center
