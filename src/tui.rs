@@ -870,14 +870,15 @@ fn in_use_note(note: impl Into<String>) -> Span<'static> {
     Span::raw(note.into()).red()
 }
 
-/// The cursor row: one full-width bar, bold white on blue, whatever the
-/// row's own colors.
+/// The cursor row: one full-width bar, black on light blue, whatever the
+/// row's own colors. Black on a bright color reads under every theme,
+/// where white on plain blue fades under pastel ones (see [`tile_color`]).
+/// Not bold: many terminals draw bold black as grey.
 fn cursor_bar(line: &Line, width: usize) -> Line<'static> {
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     Line::from(format!("{text:<width$}"))
-        .white()
-        .on_blue()
-        .bold()
+        .black()
+        .on_light_blue()
 }
 
 /// A size in 8 columns: yellow from 1 GB, bold red from 10 GB.
@@ -1849,9 +1850,17 @@ mod tests {
         let style = buffer[(x, y)].style();
         assert_eq!(
             (style.fg, style.bg),
-            (Some(Color::White), Some(Color::Blue))
+            (Some(Color::Black), Some(Color::LightBlue))
         );
-        assert_eq!(buffer[(79 - 1, y)].bg, Color::Blue, "the bar is full width");
+        assert!(
+            !style.add_modifier.contains(Modifier::BOLD),
+            "bold black shows grey in many terminals"
+        );
+        assert_eq!(
+            buffer[(79 - 1, y)].bg,
+            Color::LightBlue,
+            "the bar is full width"
+        );
         let (_, ticked_y) = find(buffer, "photo-sorter");
         let (x, _) = find(&row_of(buffer, ticked_y), "[x]");
         assert_eq!(buffer[(x, ticked_y)].fg, Color::Green);
@@ -1974,7 +1983,7 @@ mod tests {
         let cursor = help("cursor");
         assert_eq!(
             (cursor.fg, cursor.bg),
-            (Some(Color::White), Some(Color::Blue))
+            (Some(Color::Black), Some(Color::LightBlue))
         );
     }
 
@@ -2495,7 +2504,11 @@ mod tests {
         let terminal = render(&screen, 64, 18);
         let buffer = terminal.backend().buffer();
         let (_, y) = find(buffer, "ubuntu");
-        assert_eq!(buffer[(2, y)].bg, Color::Blue, "the cursor's row is drawn");
+        assert_eq!(
+            buffer[(2, y)].bg,
+            Color::LightBlue,
+            "the cursor's row is drawn"
+        );
         screen.handle_mouse(Mouse::ScrollUp, false);
         assert_eq!(screen.picker().cursor(), 9);
     }
