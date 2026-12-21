@@ -53,6 +53,8 @@ file "$home/Library/Caches/go-build/blob" 120
 # App caches.
 file "$home/Library/Caches/com.spotify.client/Data/blob" 180
 file "$home/Library/Caches/com.figma.Desktop/blob" 95
+# Made-up app, so never running: an app cache that is not in use.
+file "$home/Library/Caches/com.example.notes/blob" 140
 
 # A large file.
 file "$home/Movies/screen-recording.mov" 330

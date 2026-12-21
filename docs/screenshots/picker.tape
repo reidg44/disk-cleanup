@@ -7,7 +7,6 @@ Set FontSize 16
 Set Width 1200
 Set Height 640
 Set Padding 16
-# A theme with dark ANSI colors: the treemap's white labels need them.
 Set Theme "Builtin Tango Dark"
 Set TypingSpeed 40ms
 
