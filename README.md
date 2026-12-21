@@ -84,11 +84,13 @@ disk-cleanup --version
    | Linux, x86-64 | `disk-cleanup-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz` |
    | Linux, ARM64 | `disk-cleanup-vX.Y.Z-aarch64-unknown-linux-gnu.tar.gz` |
 
-2. Download it and `SHA256SUMS` with `curl` (this example is Apple silicon;
-   set `VERSION` to the latest release):
+2. Download it and `SHA256SUMS` with `curl`. Set `TARGET` to the part of the
+   archive name after the version (this example is Apple silicon). The first
+   line looks up the latest version:
 
    ```bash
-   VERSION=v0.1.2 TARGET=aarch64-apple-darwin
+   VERSION=$(curl -fsSLo /dev/null -w '%{url_effective}' https://github.com/reidg44/disk-cleanup/releases/latest | sed 's|.*/||')
+   TARGET=aarch64-apple-darwin
    curl -LO "https://github.com/reidg44/disk-cleanup/releases/download/$VERSION/disk-cleanup-$VERSION-$TARGET.tar.gz"
    curl -LO "https://github.com/reidg44/disk-cleanup/releases/download/$VERSION/SHA256SUMS"
    ```
