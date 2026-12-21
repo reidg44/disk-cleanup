@@ -108,7 +108,8 @@ picker or `--trash`, moves each candidate to the Trash and records it in
 `~/.local/state/disk-cleanup/history.jsonl` (`$XDG_STATE_HOME` if set),
 with where it landed in the Trash. It never deletes anything: empty the Trash
 to free the space. On Linux, a candidate on another disk than your home
-folder is skipped. Ctrl-C while trashing finishes the candidate in progress,
+folder is skipped. A candidate that something else removed after the scan
+shows as "Already gone" and isn't an error. Ctrl-C while trashing finishes the candidate in progress,
 then stops: the rest stay where they are, the report lists them as not
 trashed, and the exit code is non-zero.
 
