@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use ratatui::layout::{Position, Rect};
 
-use crate::docker::{DockerItem, DockerItemKind};
+use crate::docker::{DockerItem, DockerItemKind, NoDockerList};
 use crate::plan::TrashPlan;
 use crate::restore::{Restorability, Restorable};
 use crate::scan::{Candidate, ClutterKind};
@@ -143,6 +143,9 @@ pub struct Picker {
     anchor: Option<usize>,
     /// The home folder, shown as `~` at the start of paths.
     home: Option<PathBuf>,
+    /// Why the Docker group has no rows, shown in its header, so that it
+    /// never just goes missing. `None` when it has rows, and for `restore`.
+    docker_note: Option<&'static str>,
 }
 
 /// A key the full-screen picker reacts to. The terminal layer turns its own
@@ -228,6 +231,9 @@ pub const DOCKER_PRUNE_LABEL: &str = "Docker prune";
 
 /// The Docker items' group title.
 pub const DOCKER_PRUNE_TITLE: &str = "Docker prune, frees space for good";
+
+/// The Docker header's note when Docker has nothing to prune.
+pub const DOCKER_EMPTY_NOTE: &str = "no build cache or dangling images";
 
 /// Why a Docker item is never pre-ticked, for its Details box.
 pub const DOCKER_PRUNE_REASON: &str = "Never pre-ticked: a prune can't be undone, even by restore.";
@@ -368,6 +374,24 @@ impl Picker {
         }));
         sort_rows(&mut self.rows);
         self
+    }
+
+    /// Adds what Docker answered: a row for each item, or a Docker header
+    /// that says why there are none.
+    #[must_use]
+    pub fn with_docker(mut self, docker: Result<Vec<DockerItem>, NoDockerList>) -> Self {
+        match docker {
+            Ok(items) if items.is_empty() => self.docker_note = Some(DOCKER_EMPTY_NOTE),
+            Ok(items) => return self.with_docker_items(items),
+            Err(why) => self.docker_note = Some(why.short()),
+        }
+        self
+    }
+
+    /// Why the Docker group has no rows, if it is shown without any.
+    #[must_use]
+    pub fn docker_note(&self) -> Option<&'static str> {
+        self.docker_note
     }
 
     /// The ticked Docker items, in display order.
@@ -825,6 +849,8 @@ impl Picker {
 
     /// The full-screen picker's list: each group with a row the filter
     /// shows gets a header, followed by those rows unless it is collapsed.
+    /// Without a filter, a Docker group with no rows still gets its header,
+    /// last (see [`Picker::docker_note`]).
     #[must_use]
     pub fn visible(&self) -> Vec<Entry> {
         let mut entries = Vec::new();
@@ -838,6 +864,9 @@ impl Picker {
             if !self.collapsed.contains(&this) {
                 entries.push(Entry::Row(i));
             }
+        }
+        if self.docker_note.is_some() && self.filter.is_empty() {
+            entries.push(Entry::Header(Group::DockerPrune));
         }
         entries
     }
@@ -2167,6 +2196,32 @@ mod tests {
         space_on(&mut picker, "RUN npm ci");
         assert_eq!(ticked_ids(&picker), ["deps", "copy"]);
         assert!(picker.message().unwrap().contains("Also ticked 1 step"));
+    }
+
+    #[test]
+    fn a_docker_group_with_no_rows_still_has_a_header_that_says_why() {
+        for (docker, note) in [
+            (Ok(Vec::new()), DOCKER_EMPTY_NOTE),
+            (Err(NoDockerList::NotRunning), "Docker isn't running"),
+        ] {
+            let mut picker = mixed().with_docker(docker);
+            assert_eq!(picker.docker_note(), Some(note));
+            let header = Entry::Header(Group::DockerPrune);
+            assert_eq!(picker.visible().last(), Some(&header));
+            // Space on it ticks nothing.
+            let before = picker.ticked();
+            picker.cursor = picker.visible().len() - 1;
+            assert_eq!(picker.handle(Key::Space), Action::Continue);
+            assert_eq!(picker.ticked(), before);
+            assert_eq!(picker.ticked_docker_items(), []);
+            // A filter hides it, like any group with no match.
+            picker.handle(Key::Char('/'));
+            picker.handle(Key::Char('o'));
+            assert!(!picker.visible().contains(&header));
+        }
+        let picker = mixed().with_docker(Ok(crate::docker::sample_items()));
+        assert_eq!(picker.docker_note(), None);
+        assert_eq!(picker.group_stats(Group::DockerPrune).count, 4);
     }
 
     #[test]

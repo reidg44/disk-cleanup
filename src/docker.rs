@@ -16,13 +16,36 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-/// The note when `docker` isn't installed or its daemon doesn't answer:
-/// nothing of Docker's is listed.
-pub const DOCKER_DOWN_NOTE: &str =
-    "Docker isn't running, so there's nothing to prune; start Docker Desktop to prune it.";
+/// Why there is no list of Docker items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoDockerList {
+    /// `docker` isn't installed, or its daemon doesn't answer.
+    NotRunning,
+    /// Docker answered with something other than its usual list.
+    Unreadable,
+}
 
-/// The note when Docker answers with something other than its usual list.
-const UNREADABLE_NOTE: &str = "Couldn't read Docker's list of build cache and images.";
+impl NoDockerList {
+    /// The line for the user outside the picker.
+    #[must_use]
+    pub fn note(self) -> &'static str {
+        match self {
+            Self::NotRunning => {
+                "Docker isn't running, so there's nothing to prune; start Docker Desktop to prune it."
+            }
+            Self::Unreadable => "Couldn't read Docker's list of build cache and images.",
+        }
+    }
+
+    /// A few words for the picker's Docker header.
+    #[must_use]
+    pub fn short(self) -> &'static str {
+        match self {
+            Self::NotRunning => "Docker isn't running",
+            Self::Unreadable => "couldn't read Docker's list",
+        }
+    }
+}
 
 /// The start of a build step's description that only says how it ran.
 const EXEC_PREFIXES: [&str; 2] = ["mount / from exec /bin/sh -c ", "mount / from exec "];
@@ -288,17 +311,17 @@ pub fn parse_size(text: &str) -> Option<u64> {
 ///
 /// # Errors
 ///
-/// A note for the user when `docker` isn't on `PATH`, its daemon doesn't
-/// answer, or its answer can't be read.
-pub fn list_items() -> Result<Vec<DockerItem>, &'static str> {
+/// When `docker` isn't on `PATH`, its daemon doesn't answer, or its answer
+/// can't be read.
+pub fn list_items() -> Result<Vec<DockerItem>, NoDockerList> {
     let out = Command::new("docker")
         .args(["system", "df", "-v", "--format", "{{json .}}"])
         .output()
-        .map_err(|_| DOCKER_DOWN_NOTE)?;
+        .map_err(|_| NoDockerList::NotRunning)?;
     if !out.status.success() {
-        return Err(DOCKER_DOWN_NOTE);
+        return Err(NoDockerList::NotRunning);
     }
-    parse_items(&String::from_utf8_lossy(&out.stdout)).ok_or(UNREADABLE_NOTE)
+    parse_items(&String::from_utf8_lossy(&out.stdout)).ok_or(NoDockerList::Unreadable)
 }
 
 /// What a prune did.
@@ -325,7 +348,7 @@ pub fn prune(picked: &[DockerItem]) -> Pruned {
     };
     let before = match list_items() {
         Ok(items) => items,
-        Err(why) => return failed(why),
+        Err(why) => return failed(why.note()),
     };
     let is_picked = |item: &&DockerItem| picked.iter().any(|p| p.id == item.id);
     let (images, cache): (Vec<&DockerItem>, Vec<&DockerItem>) = before
@@ -337,7 +360,7 @@ pub fn prune(picked: &[DockerItem]) -> Pruned {
         .err();
     let after = match list_items() {
         Ok(items) => items,
-        Err(why) => return failed(error.as_deref().unwrap_or(why)),
+        Err(why) => return failed(error.as_deref().unwrap_or(why.note())),
     };
     let held = |items: &[DockerItem]| items.iter().map(|i| i.reclaimable_size).sum::<u64>();
     Pruned {

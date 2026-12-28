@@ -835,8 +835,13 @@ fn group_color(group: Group) -> Color {
     }
 }
 
-/// "2/3 ticked · 7.0 kB of 14.0 kB".
+/// "2/3 ticked · 7.0 kB of 14.0 kB", or why the Docker group has no rows.
 fn group_counts(picker: &Picker, group: Group) -> String {
+    if group == Group::DockerPrune
+        && let Some(note) = picker.docker_note()
+    {
+        return note.to_owned();
+    }
     let stats = picker.group_stats(group);
     let ticked: u64 = picker
         .rows()
@@ -981,6 +986,11 @@ fn draw_details(frame: &mut Frame, picker: &Picker, area: Rect) {
                     .bold(),
                 Line::from(group_counts(picker, *group)),
                 Line::from(match picker.purpose() {
+                    Purpose::Trash
+                        if *group == Group::DockerPrune && picker.docker_note().is_some() =>
+                    {
+                        "Nothing to pick here now."
+                    }
                     Purpose::Trash => {
                         "Space ticks or unticks the whole group (in-use rows stay unticked)."
                     }
@@ -2785,5 +2795,10 @@ mod tests {
         keys.extend([Key::Space, Key::Enter]);
         let only = docker_screen(&keys);
         insta::assert_snapshot!("80x24_docker_only_dialog", render(&only, 80, 24).backend());
+        let mut empty = Screen::new(sample().with_docker(Ok(Vec::new())));
+        for _ in 0..empty.picker().visible().len() {
+            empty.handle(Key::Down, false);
+        }
+        insta::assert_snapshot!("80x24_docker_empty", render(&empty, 80, 24).backend());
     }
 }

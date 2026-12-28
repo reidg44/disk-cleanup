@@ -28,7 +28,8 @@ and only behind consent that says it is permanent:
 - If the second command fails, the space the first one freed is still
   reported and recorded, and the run fails.
 - When Docker isn't installed or its daemon doesn't answer, there are no
-  rows, and one note says so.
+  rows, and one note says so. The group's header always shows, with the
+  reason when it is empty.
 - The history records each prune (`docker_prune`, `freed`, `time`), and
   `restore` never offers it.
 

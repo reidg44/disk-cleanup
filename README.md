@@ -248,8 +248,8 @@ prune them yourself with `docker volume prune` once you've checked what's in
 them.
 
 Without a terminal, `clean` lists the items, and `clean --yes` deletes them
-all. `--trash` alone never prunes. When Docker isn't running, nothing is
-listed, and one line on stderr says so. Docker Desktop's disk image can take
+all. `--trash` alone never prunes. When Docker has nothing to prune or isn't
+running, the group's header says so. Docker Desktop's disk image can take
 a while to shrink on disk after a prune. Each prune goes in the history
 (`docker_prune`, `freed`, `time`).
 

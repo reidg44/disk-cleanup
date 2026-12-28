@@ -287,27 +287,27 @@ fn run_clean(setup: &Setup, roots: &RootArgs, mode: Mode, prune: bool) -> Result
     let hidden = hidden_note(&report);
     let days = setup.config.dormant_days;
     let plan = plan(report, &setup.excludes, days_ago(days));
-    // `docker system df` only reads; `None` when Docker isn't running.
-    let docker = list_docker_items()
-        .inspect_err(|note| eprintln!("{note}"))
-        .ok();
+    // `docker system df` only reads.
+    let docker = list_docker_items();
+    if let Err(why) = docker {
+        eprintln!("{}", why.note());
+    }
     let exit = match mode {
         Mode::Picker => {
             print_note(hidden.as_deref());
-            let mut picker = Picker::new(plan).with_home(setup.home.clone());
-            if let Some(items) = docker {
-                picker = picker.with_docker_items(items);
-            }
+            let picker = Picker::new(plan)
+                .with_home(setup.home.clone())
+                .with_docker(docker);
             pick_and_trash(setup, picker)?
         }
         Mode::Trash => {
             let trashed = trash_and_report(setup, plan.to_trash);
-            first_failure(trashed, prune_or_list(setup, docker.as_deref(), prune))
+            first_failure(trashed, prune_or_list(setup, docker.as_deref().ok(), prune))
         }
         Mode::DryRun => {
             print!("{}", render_dry_run(&plan, days, &setup.home));
             print_note(hidden.as_deref());
-            let pruned = prune_or_list(setup, docker.as_deref(), prune);
+            let pruned = prune_or_list(setup, docker.as_deref().ok(), prune);
             print_free_space(&setup.home);
             pruned
         }
