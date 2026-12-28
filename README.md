@@ -57,8 +57,8 @@ is risky.
 - **Tracks growth**: each `scan` says what grew since the last one.
 - **Reports space it can't trash** on macOS (Docker's disk image, APFS local
   snapshots) and says how to reclaim it.
-- **Prunes Docker** from the picker when Docker is running: images,
-  containers, and build cache, never volumes.
+- **Prunes Docker** from the picker when Docker is running: build cache and
+  dangling images, never containers or volumes.
 - **JSON output** (`scan --json`) for scripts.
 
 ## Install
@@ -186,7 +186,7 @@ disk-cleanup scan --json           # {"candidates": [...], "skipped": [denied fo
 disk-cleanup clean                 # pick what to trash (in a terminal)
 disk-cleanup clean --no-picker     # dry run: what --trash would move
 disk-cleanup clean --trash         # skip the picker, trash what would be pre-ticked
-disk-cleanup clean --yes           # skip the picker, run `docker system prune` (never volumes)
+disk-cleanup clean --yes           # skip the picker, prune Docker's build cache and dangling images
 disk-cleanup restore               # pick what to put back (in a terminal); piped: the last clean's
 disk-cleanup restore --all         # put back everything still in the Trash
 disk-cleanup restore PATH...       # put back these original paths
@@ -227,10 +227,19 @@ needs a window of at least 60x10. Without a terminal (piped or scripted),
 
 ### Docker prune
 
-When Docker is running, the picker's last row is **Docker prune**. Its size
-is what `docker system df` calls reclaimable for images, containers, and
-build cache. Tick it and confirm, and `clean` runs `docker system prune
---force`. That deletes for good: it is the one thing `disk-cleanup` doesn't
+When Docker is running, the picker's last row is **Docker prune**. Tick
+it and confirm, and `clean` runs:
+
+```sh
+docker builder prune -af && docker image prune -f
+```
+
+That removes the whole build cache and dangling images (ones with no tag
+that no container uses). Containers, networks, and tagged images stay. The
+row's size is the most it could free: `docker system df` counts every unused
+image, tagged ones too.
+
+A prune deletes for good: it is the one thing `disk-cleanup` doesn't
 move to the Trash (ADR 0004), so the row is never pre-ticked, `a` skips it,
 and the confirm dialog says `restore` can't undo it. Volumes are never
 pruned: they can hold databases stored nowhere else. Prune them yourself

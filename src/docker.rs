@@ -1,19 +1,21 @@
 //! Docker prune: the one thing the tool frees for good instead of trashing
 //! (ADR 0004). Docker manages its own disk image, so the space comes back
-//! only through `docker system prune`. It never prunes volumes, which can
-//! hold data that is stored nowhere else.
+//! only through Docker's own prune commands. It prunes the build cache and
+//! dangling images, and never containers, networks, tagged images, or
+//! volumes, which can hold data that is stored nowhere else.
 //!
-//! Only two `docker` commands ever run: `docker system df` to read what
-//! Docker could free, and `docker system prune --force`, after the user's
-//! explicit consent. `docker` is found on `PATH`, so tests put a fake one
-//! first.
+//! Only three `docker` commands ever run: `docker system df` to read what
+//! Docker could free, and, after the user's explicit consent, `docker
+//! builder prune --all --force` then `docker image prune --force`. `docker`
+//! is found on `PATH`, so tests put a fake one first.
 
 use std::process::Command;
 
 use serde::Deserialize;
 
-/// What the Docker prune row shows in the picker, in place of a path.
-pub const DOCKER_PRUNE_NAME: &str = "docker system prune";
+/// What the Docker prune row shows in the picker, in place of a path: the
+/// commands [`prune`] runs.
+pub const DOCKER_PRUNE_NAME: &str = "docker builder prune -af && docker image prune -f";
 
 /// The note when `docker` isn't installed or its daemon doesn't answer:
 /// there is no Docker prune row.
@@ -24,7 +26,7 @@ pub const DOCKER_DOWN_NOTE: &str =
 #[must_use]
 pub fn would_free_line(size: u64) -> String {
     format!(
-        "Docker prune would free up to {} (images, containers, build cache; never volumes). \
+        "Docker prune would free up to {} (build cache, dangling images; never containers or volumes). \
          `disk-cleanup clean --yes` runs it, and it can't be undone.",
         crate::report::human_size(size)
     )
@@ -39,9 +41,9 @@ pub fn freed_line(freed: u64) -> String {
     )
 }
 
-/// The `docker system df` types that a plain prune frees. Volumes are left
-/// out on purpose.
-const PRUNED_TYPES: [&str; 3] = ["Images", "Containers", "Build Cache"];
+/// The `docker system df` types that a prune frees. Containers and volumes
+/// are left out on purpose.
+const PRUNED_TYPES: [&str; 2] = ["Images", "Build Cache"];
 
 /// One line of `docker system df --format '{{json .}}'`.
 #[derive(Deserialize)]
@@ -52,9 +54,11 @@ struct DfLine {
     reclaimable: String,
 }
 
-/// The bytes Docker could free from images, containers, and build cache,
-/// read from `docker system df --format '{{json .}}'` output. Volumes don't
-/// count, and lines that don't parse are skipped.
+/// The most bytes a prune could free from the build cache and images, read
+/// from `docker system df --format '{{json .}}'` output. It is an upper
+/// bound: `df` counts every unused image, and a prune removes only dangling
+/// ones. Containers and volumes don't count, and lines that don't parse are
+/// skipped.
 #[must_use]
 pub fn reclaimable_size(df_output: &str) -> u64 {
     df_output
@@ -65,13 +69,18 @@ pub fn reclaimable_size(df_output: &str) -> u64 {
         .sum()
 }
 
-/// The space `docker system prune` says it freed, from its "Total reclaimed
-/// space: 1.2GB" line, or `None` when there is no such line.
+/// The space a prune command says it freed, or `None` when it doesn't say.
+/// `docker image prune` ends with "Total reclaimed space: 1.2GB"; `docker
+/// builder prune` ends with "Total: 1.2GB" when buildx runs it.
 #[must_use]
 pub fn reclaimed_size(prune_output: &str) -> Option<u64> {
     prune_output
         .lines()
-        .find_map(|line| line.trim().strip_prefix("Total reclaimed space:"))
+        .find_map(|line| {
+            let line = line.trim();
+            line.strip_prefix("Total reclaimed space:")
+                .or_else(|| line.strip_prefix("Total:"))
+        })
         .and_then(|size| parse_size(size.trim()))
 }
 
@@ -115,21 +124,54 @@ pub fn probe() -> Option<u64> {
         .then(|| reclaimable_size(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// Runs `docker system prune --force`, never with `--volumes` or `--all`,
-/// and returns what it says it freed (0 when it doesn't say).
-///
-/// # Errors
-///
-/// When `docker` can't run or the prune fails, with Docker's message.
-pub fn prune() -> Result<u64, String> {
+/// What a prune did.
+#[derive(Debug)]
+pub struct Pruned {
+    /// The bytes Docker says it freed (0 when it doesn't say).
+    pub freed: u64,
+    /// Docker's message when a command failed. `freed` still counts the
+    /// commands before it.
+    pub failed: Option<String>,
+}
+
+/// Removes the whole build cache, then dangling images: `docker builder
+/// prune --all --force && docker image prune --force`. The first failure
+/// stops it.
+#[must_use]
+pub fn prune() -> Pruned {
+    let mut freed = 0;
+    for args in [
+        &["builder", "prune", "--all", "--force"][..],
+        // Never `--all` here: that removes tagged images too.
+        &["image", "prune", "--force"],
+    ] {
+        match run_prune(args) {
+            Ok(bytes) => freed += bytes,
+            Err(why) => {
+                return Pruned {
+                    freed,
+                    failed: Some(why),
+                };
+            }
+        }
+    }
+    Pruned {
+        freed,
+        failed: None,
+    }
+}
+
+/// Runs one prune command and returns what it says it freed (0 when it
+/// doesn't say), or Docker's message when it fails.
+fn run_prune(args: &[&str]) -> Result<u64, String> {
     let out = Command::new("docker")
-        .args(["system", "prune", "--force"])
+        .args(args)
         .output()
         .map_err(|e| format!("can't run docker: {e}"))?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr).trim().to_owned();
         return Err(if why.is_empty() {
-            format!("docker system prune failed ({})", out.status)
+            format!("docker {} failed ({})", args.join(" "), out.status)
         } else {
             why
         });
@@ -159,8 +201,8 @@ mod tests {
     }
 
     #[test]
-    fn reclaimable_size_counts_images_containers_and_build_cache_never_volumes() {
-        assert_eq!(reclaimable_size(DF), 1_200_000_000 + 4096 + 300_000_000);
+    fn reclaimable_size_counts_images_and_build_cache_never_containers_or_volumes() {
+        assert_eq!(reclaimable_size(DF), 1_200_000_000 + 300_000_000);
     }
 
     #[test]
@@ -173,15 +215,18 @@ mod tests {
     fn lines_say_what_was_or_would_be_freed() {
         let would = would_free_line(1_500_000_000);
         assert!(would.contains("1.5 GB"), "{would}");
-        assert!(would.contains("never volumes"), "{would}");
+        assert!(would.contains("never containers or volumes"), "{would}");
         assert!(would.contains("--yes"), "{would}");
         assert!(freed_line(2_000).starts_with("Docker freed 2.0 kB."));
     }
 
     #[test]
     fn reads_the_total_prune_reclaimed() {
-        let out = "Deleted Containers:\nabc\n\nTotal reclaimed space: 1.5GB\n";
-        assert_eq!(reclaimed_size(out), Some(1_500_000_000));
+        let image = "Deleted Images:\ndeleted: sha256:abc\n\nTotal reclaimed space: 1.5GB\n";
+        assert_eq!(reclaimed_size(image), Some(1_500_000_000));
+        let buildx =
+            "ID\tRECLAIMABLE\tSIZE\tLAST ACCESSED\nabc*\ttrue\t1kB\t2 days ago\nTotal:\t2.5GB\n";
+        assert_eq!(reclaimed_size(buildx), Some(2_500_000_000));
         assert_eq!(reclaimed_size("nothing here"), None);
     }
 }

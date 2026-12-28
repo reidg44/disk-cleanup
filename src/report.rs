@@ -292,7 +292,7 @@ pub fn render_untrashable(untrashable: &[Untrashable]) -> Option<String> {
         let _ = match space {
             Untrashable::DockerDiskImage { path, disk_size } => writeln!(
                 out,
-                "  Docker disk image {} at {}. Reclaim it through Docker: `docker system prune`, or Docker Desktop's settings.",
+                "  Docker disk image {} at {}. Reclaim it with Docker prune in `disk-cleanup clean`, or Docker Desktop's settings.",
                 human_size(*disk_size),
                 path.display()
             ),

@@ -82,10 +82,11 @@ disk size, not a reclaimable size. Listed under `untrashable` in JSON.
 _Avoid_: system data, hidden space, other clutter
 
 **Docker prune**:
-Running `docker system prune` (never with `--volumes` or `--all`) to free
-space inside Docker's disk image: the one thing the tool deletes for good
-(ADR 0004). `clean`'s picker shows it as its own row, last, sized by what
-`docker system df` calls reclaimable for images, containers, and build cache.
+Removing Docker's whole build cache and its dangling images (`docker builder
+prune -af && docker image prune -f`; never containers, networks, tagged
+images, or volumes) to free space inside Docker's disk image: the one thing
+the tool deletes for good (ADR 0004). `clean`'s picker shows it as its own row, last, sized by what
+`docker system df` calls reclaimable for images and build cache.
 It isn't a candidate: it is never pre-ticked, can't be excluded, and
 `restore` can't undo it. With no terminal, only `clean --yes` runs it.
 _Avoid_: Docker cleanup, Docker candidate

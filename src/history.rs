@@ -98,8 +98,8 @@ impl History {
         self.append(&entry)
     }
 
-    /// Appends one line saying `docker system prune` ran at `time` and
-    /// freed `freed` bytes. Nothing can put it back, so [`History::entries`]
+    /// Appends one line saying a Docker prune ran at `time` and freed
+    /// `freed` bytes. Nothing can put it back, so [`History::entries`]
     /// leaves it out.
     ///
     /// # Errors

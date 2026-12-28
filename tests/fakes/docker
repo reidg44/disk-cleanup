@@ -1,12 +1,16 @@
 #!/bin/sh
 # Fake `docker` that tests/common puts first on PATH, so no test reads or
 # prunes the real Docker. Each call's arguments go to $FAKE_DOCKER_LOG, if
-# set. Only two commands work:
+# set. Only three commands work:
 # - `system df --format {{json .}}` prints the file $FAKE_DOCKER_DF names.
 #   With it unset, the daemon is "down": it fails as Docker does.
-# - `system prune --force` prints "Total reclaimed space: $FAKE_DOCKER_FREED"
-#   (0B if unset), or fails when $FAKE_DOCKER_PRUNE_FAILS is set.
-# Anything else (`--volumes`, `--all`, other commands) fails.
+# - `builder prune --all --force` prints "Total: $FAKE_DOCKER_FREED", as
+#   buildx does.
+# - `image prune --force` prints "Total reclaimed space:
+#   $FAKE_DOCKER_IMAGES_FREED".
+# The sizes are 0B if unset. A prune fails when $FAKE_DOCKER_PRUNE_FAILS is
+# its first word (`builder` or `image`). Anything else (`system prune`,
+# `image prune --all`, volumes, other commands) is refused.
 if [ -n "$FAKE_DOCKER_LOG" ]; then
     echo "$*" >> "$FAKE_DOCKER_LOG"
 fi
@@ -18,15 +22,18 @@ if [ "$1" = system ] && [ "$2" = df ] && [ "$3" = --format ] && [ "$4" = '{{json
     cat "$FAKE_DOCKER_DF"
     exit 0
 fi
-if [ "$1" = system ] && [ "$2" = prune ] && [ "$3" = --force ] && [ $# -eq 3 ]; then
-    if [ -n "$FAKE_DOCKER_PRUNE_FAILS" ]; then
-        echo "prune failed on purpose" >&2
+if [ "$*" = "builder prune --all --force" ] || [ "$*" = "image prune --force" ]; then
+    if [ "$FAKE_DOCKER_PRUNE_FAILS" = "$1" ]; then
+        echo "$1 prune failed on purpose" >&2
         exit 1
     fi
-    echo "Deleted build cache objects:"
-    echo "abc123"
-    echo ""
-    echo "Total reclaimed space: ${FAKE_DOCKER_FREED:-0B}"
+    if [ "$1" = builder ]; then
+        printf 'ID\tRECLAIMABLE\tSIZE\tLAST ACCESSED\n'
+        printf 'abc123\ttrue\t1kB\t2 days ago\n'
+        printf 'Total:\t%s\n' "${FAKE_DOCKER_FREED:-0B}"
+    else
+        echo "Total reclaimed space: ${FAKE_DOCKER_IMAGES_FREED:-0B}"
+    fi
     exit 0
 fi
 echo "fake docker: refused: $*" >&2

@@ -56,6 +56,7 @@ fn run_command(mut cmd: Command, home: &Path, env: &[(&str, &Path)]) -> Output {
         .env_remove("FAKE_DOCKER_DF")
         .env_remove("FAKE_DOCKER_LOG")
         .env_remove("FAKE_DOCKER_FREED")
+        .env_remove("FAKE_DOCKER_IMAGES_FREED")
         .env_remove("FAKE_DOCKER_PRUNE_FAILS")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")

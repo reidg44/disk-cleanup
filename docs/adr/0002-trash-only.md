@@ -8,8 +8,8 @@ the Trash, and the tool's summary says so. We accept that extra step so that
 any mistake (a wrong marker, a bad exclude, a misread pick) can be undone.
 
 The one exception is Docker prune (ADR 0004): Docker's space can only be
-freed by Docker, so `clean` can run `docker system prune` after consent that
-names it as permanent.
+freed by Docker, so `clean` can prune its build cache and dangling images after
+consent that names it as permanent.
 
 ## Consequences
 

@@ -52,7 +52,10 @@ fn scan_shows_the_section_only_when_some_is_found() {
     assert!(text.contains("Space disk-cleanup can't trash:"), "{text}");
     assert!(text.contains("Docker disk image"), "{text}");
     assert!(text.contains(&image.display().to_string()), "{text}");
-    assert!(text.contains("docker system prune"), "{text}");
+    assert!(
+        text.contains("Docker prune in `disk-cleanup clean`"),
+        "{text}"
+    );
     assert!(!text.contains("snapshot"), "{text}");
 }
 

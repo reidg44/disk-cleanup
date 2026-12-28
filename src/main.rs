@@ -56,8 +56,8 @@ enum Command {
         /// Don't open the picker; only list what --trash would move.
         #[arg(long)]
         no_picker: bool,
-        /// Skip the picker and prune Docker: run `docker system prune`
-        /// (stopped containers, dangling images, build cache; never
+        /// Skip the picker and prune Docker: remove its whole build cache
+        /// and dangling images (never containers, tagged images, or
         /// volumes). Unlike trashing, this deletes for good. Add --trash to
         /// trash candidates too.
         #[arg(long)]
@@ -361,29 +361,29 @@ fn prune_or_say(setup: &Setup, docker: Option<u64>, prune: bool) -> ExitCode {
     }
 }
 
-/// Runs `docker system prune --force` (never volumes), records it in the
+/// Prunes Docker's build cache and dangling images, records it in the
 /// history, and prints what it freed. The one thing the tool frees for good
 /// (ADR 0004), and only after explicit consent: the picker's confirm or
-/// `--yes`.
+/// `--yes`. When a prune fails partway, what it freed first still counts.
 fn prune_and_report(setup: &Setup) -> ExitCode {
-    match prune_docker() {
-        Ok(freed) => {
-            println!("{}", docker_freed_line(freed));
-            let history = history(setup);
-            if let Err(e) = history.record_docker_prune(freed, SystemTime::now()) {
-                eprintln!(
-                    "disk-cleanup: couldn't record the prune in {}: {e}",
-                    history.file().display()
-                );
-                return ExitCode::FAILURE;
-            }
-            ExitCode::SUCCESS
-        }
-        Err(why) => {
-            eprintln!("disk-cleanup: couldn't prune Docker: {why}");
-            ExitCode::FAILURE
+    let pruned = prune_docker();
+    let mut exit = ExitCode::SUCCESS;
+    if pruned.failed.is_none() || pruned.freed > 0 {
+        println!("{}", docker_freed_line(pruned.freed));
+        let history = history(setup);
+        if let Err(e) = history.record_docker_prune(pruned.freed, SystemTime::now()) {
+            eprintln!(
+                "disk-cleanup: couldn't record the prune in {}: {e}",
+                history.file().display()
+            );
+            exit = ExitCode::FAILURE;
         }
     }
+    if let Some(why) = pruned.failed {
+        eprintln!("disk-cleanup: couldn't prune Docker: {why}");
+        exit = ExitCode::FAILURE;
+    }
+    exit
 }
 
 /// `a` if it failed, otherwise `b`: the first failure of two steps.

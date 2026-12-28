@@ -56,8 +56,8 @@ pub enum Group {
     /// `restore`: one `clean` run, counted from the newest (0).
     Run(usize),
     /// `clean`: the Docker prune row, listed last. It isn't a candidate:
-    /// confirming it runs `docker system prune`, which frees space for good
-    /// (ADR 0004).
+    /// confirming it removes Docker's build cache and dangling images,
+    /// which frees space for good (ADR 0004).
     DockerPrune,
 }
 
@@ -326,8 +326,9 @@ impl Picker {
         }
     }
 
-    /// Adds the Docker prune row: what `docker system prune` would free,
-    /// `reclaimable_size` (images, containers, build cache; never volumes).
+    /// Adds the Docker prune row: the most a prune would free,
+    /// `reclaimable_size` (build cache and images; never containers or
+    /// volumes).
     /// The row holds a stand-in [`Candidate`] so it draws like the others;
     /// its group, [`Group::DockerPrune`], is what keeps it out of
     /// [`Picker::ticked`], the treemap, and the exclude prompt. Its
