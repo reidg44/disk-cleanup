@@ -82,14 +82,19 @@ disk size, not a reclaimable size. Listed under `untrashable` in JSON.
 _Avoid_: system data, hidden space, other clutter
 
 **Docker prune**:
-Removing Docker's whole build cache and its dangling images (`docker builder
-prune -af && docker image prune -f`; never containers, networks, tagged
-images, or volumes) to free space inside Docker's disk image: the one thing
-the tool deletes for good (ADR 0004). `clean`'s picker shows it as its own row, last, sized by what
-`docker system df` calls reclaimable for images and build cache.
-It isn't a candidate: it is never pre-ticked, can't be excluded, and
-`restore` can't undo it. With no terminal, only `clean --yes` runs it.
+Deleting Docker items to free space inside Docker's disk image: the one thing
+the tool deletes for good (ADR 0004). `clean`'s picker lists them as its last
+group, and only the ticked ones go. With no terminal, only `clean --yes` runs
+it, on all of them.
 _Avoid_: Docker cleanup, Docker candidate
+
+**Docker item**:
+One thing a Docker prune can delete: one build step's cache, or one dangling
+image (no tag, no container). Never a container, network, tagged image, or
+volume. It isn't a candidate: it is never pre-ticked, can't be excluded, and
+`restore` can't undo it. Docker keeps a step while a step built on it is
+there, so their ticks go together.
+_Avoid_: Docker candidate, layer
 
 ## Workflow
 

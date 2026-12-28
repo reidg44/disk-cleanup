@@ -38,8 +38,8 @@ pub use config::{
     Config, ConfigError, IfMissing, add_exclude, default_path as default_config_path,
 };
 pub use docker::{
-    DOCKER_DOWN_NOTE, DOCKER_PRUNE_NAME, freed_line as docker_freed_line, probe as probe_docker,
-    prune as prune_docker, would_free_line as docker_would_free_line,
+    DockerItem, DockerItemKind, Pruned, list_items as list_docker_items, prune as prune_docker,
+    render_pruned, render_would_prune,
 };
 pub use exclude::Excludes;
 pub use history::{History, HistoryEntry, default_path as default_history_path};

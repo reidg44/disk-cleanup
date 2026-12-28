@@ -56,9 +56,9 @@ row can't be ticked), driven by
   (`CacheLocation`, `find_caches`); `src/app_cache.rs` lists app caches, one
   per folder in the OS cache location, and hides ones under `app_cache_min`; `src/owner.rs` decides whether
   a cache is in use: its owner is running (`ps`, plus `lsappinfo` on macOS for app names and
-  bundle ids) or another process has a file in it open (`lsof`); `OwnerCheck`, faked in tests; `src/docker.rs` reads `docker system df` and
-  prunes the build cache and dangling images (the picker's Docker prune row,
-  `Group::DockerPrune`; ADR 0004); `src/trash.rs` is
+  bundle ids) or another process has a file in it open (`lsof`); `OwnerCheck`, faked in tests; `src/docker.rs` lists Docker items (build
+  cache entries, dangling images; `docker system df -v`) and deletes the picked ones
+  (the picker's `Group::DockerPrune`; ADR 0004); `src/trash.rs` is
   the only code that moves anything
   (ADR 0003); `src/interrupt.rs` turns Ctrl-C while trashing into a stop
   flag (`StopOnCtrlC`) that `trash_candidates` checks before each candidate;
@@ -86,8 +86,9 @@ row can't be ticked), driven by
 - The tool only ever moves files to the Trash, and back out of it with
   `restore`. Never hard-delete, under any flag (ADR 0002). The one
   exception is Docker prune (`src/docker.rs`, ADR 0004): only
-  `docker builder prune --all --force` then `docker image prune --force`
-  (never `docker system prune`, `image prune --all`, or volumes), and only
+  `docker builder prune` filtered to the picked IDs, then `docker image rm`
+  of the picked IDs (never `docker system prune`, tagged images, containers,
+  or volumes), and only
   after the picker's confirm or `clean --yes`.
 - Nothing is trashed without explicit consent: confirming a selection in the
   picker, or `--trash` on a non-interactive run. Everything else is a dry run

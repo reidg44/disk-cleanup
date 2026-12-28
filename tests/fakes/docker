@@ -2,19 +2,18 @@
 # Fake `docker` that tests/common puts first on PATH, so no test reads or
 # prunes the real Docker. Each call's arguments go to $FAKE_DOCKER_LOG, if
 # set. Only three commands work:
-# - `system df --format {{json .}}` prints the file $FAKE_DOCKER_DF names.
+# - `system df -v --format {{json .}}` prints the file $FAKE_DOCKER_DF names.
 #   With it unset, the daemon is "down": it fails as Docker does.
-# - `builder prune --all --force` prints "Total: $FAKE_DOCKER_FREED", as
-#   buildx does.
-# - `image prune --force` prints "Total reclaimed space:
-#   $FAKE_DOCKER_IMAGES_FREED".
-# The sizes are 0B if unset. A prune fails when $FAKE_DOCKER_PRUNE_FAILS is
-# its first word (`builder` or `image`). Anything else (`system prune`,
-# `image prune --all`, volumes, other commands) is refused.
+# - `builder prune --all --force --filter id~=^(ID|ID)$` and `image rm
+#   sha256:ID...` print nothing. What `df` says afterwards is the file
+#   $FAKE_DOCKER_DF.builder or $FAKE_DOCKER_DF.image, if there is one.
+# A delete fails when $FAKE_DOCKER_PRUNE_FAILS is its first word (`builder`
+# or `image`). Anything else (`system prune`, a prune with no IDs, `image rm
+# --force`, volumes, other commands) is refused.
 if [ -n "$FAKE_DOCKER_LOG" ]; then
     echo "$*" >> "$FAKE_DOCKER_LOG"
 fi
-if [ "$1" = system ] && [ "$2" = df ] && [ "$3" = --format ] && [ "$4" = '{{json .}}' ] && [ $# -eq 4 ]; then
+if [ "$*" = 'system df -v --format {{json .}}' ]; then
     if [ -z "$FAKE_DOCKER_DF" ]; then
         echo "Cannot connect to the Docker daemon. Is the docker daemon running?" >&2
         exit 1
@@ -22,17 +21,23 @@ if [ "$1" = system ] && [ "$2" = df ] && [ "$3" = --format ] && [ "$4" = '{{json
     cat "$FAKE_DOCKER_DF"
     exit 0
 fi
-if [ "$*" = "builder prune --all --force" ] || [ "$*" = "image prune --force" ]; then
+allowed=no
+case "$*" in
+    'builder prune --all --force --filter id~=^('?*')$') [ $# -eq 6 ] && allowed=yes ;;
+    'image rm sha256:'*)
+        allowed=yes
+        for arg in "$@"; do
+            case "$arg" in -*) allowed=no ;; esac
+        done
+        ;;
+esac
+if [ $allowed = yes ]; then
     if [ "$FAKE_DOCKER_PRUNE_FAILS" = "$1" ]; then
-        echo "$1 prune failed on purpose" >&2
+        echo "$1 delete failed on purpose" >&2
         exit 1
     fi
-    if [ "$1" = builder ]; then
-        printf 'ID\tRECLAIMABLE\tSIZE\tLAST ACCESSED\n'
-        printf 'abc123\ttrue\t1kB\t2 days ago\n'
-        printf 'Total:\t%s\n' "${FAKE_DOCKER_FREED:-0B}"
-    else
-        echo "Total reclaimed space: ${FAKE_DOCKER_IMAGES_FREED:-0B}"
+    if [ -f "$FAKE_DOCKER_DF.$1" ]; then
+        cp "$FAKE_DOCKER_DF.$1" "$FAKE_DOCKER_DF"
     fi
     exit 0
 fi

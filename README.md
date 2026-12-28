@@ -57,8 +57,8 @@ is risky.
 - **Tracks growth**: each `scan` says what grew since the last one.
 - **Reports space it can't trash** on macOS (Docker's disk image, APFS local
   snapshots) and says how to reclaim it.
-- **Prunes Docker** from the picker when Docker is running: build cache and
-  dangling images, never containers or volumes.
+- **Prunes Docker** from the picker when Docker is running: pick which
+  build cache and dangling images to delete, never containers or volumes.
 - **JSON output** (`scan --json`) for scripts.
 
 ## Install
@@ -227,27 +227,29 @@ needs a window of at least 60x10. Without a terminal (piped or scripted),
 
 ### Docker prune
 
-When Docker is running, the picker's last row is **Docker prune**. Tick
-it and confirm, and `clean` runs:
+When Docker is running, the picker's last group is **Docker prune**. It
+lists what `docker builder prune -af && docker image prune -f` would delete,
+one row each, so you can pick:
 
-```sh
-docker builder prune -af && docker image prune -f
-```
+- **Build cache**, one row per build step, named after it (`RUN npm ci`).
+- **Dangling images**: ones with no tag that no container uses.
 
-That removes the whole build cache and dangling images (ones with no tag
-that no container uses). Containers, networks, and tagged images stay. The
-row's size is the most it could free: `docker system df` counts every unused
-image, tagged ones too.
+Docker keeps a step while a later step built on it is there. So ticking a
+step also ticks the steps built on it, and unticking one unticks the steps
+it builds on. A step that shows 0 B is shared with an image you still have:
+deleting it frees nothing until that image is gone too.
 
-A prune deletes for good: it is the one thing `disk-cleanup` doesn't
-move to the Trash (ADR 0004), so the row is never pre-ticked, `a` skips it,
-and the confirm dialog says `restore` can't undo it. Volumes are never
-pruned: they can hold databases stored nowhere else. Prune them yourself
-with `docker volume prune` once you've checked what's in them.
+A prune deletes for good: it is the one thing `disk-cleanup` doesn't move to
+the Trash (ADR 0004). So these rows are never pre-ticked, `a` skips them
+(Space on the group's header ticks them all), and the confirm dialog says
+`restore` can't undo it. Containers, networks, tagged images, and volumes
+are never listed or deleted. Volumes can hold databases stored nowhere else:
+prune them yourself with `docker volume prune` once you've checked what's in
+them.
 
-Without a terminal, `clean` says what a prune would free, and `clean --yes`
-runs it. `--trash` alone never prunes. When Docker isn't running, there is
-no row, and one line on stderr says so. Docker Desktop's disk image can take
+Without a terminal, `clean` lists the items, and `clean --yes` deletes them
+all. `--trash` alone never prunes. When Docker isn't running, nothing is
+listed, and one line on stderr says so. Docker Desktop's disk image can take
 a while to shrink on disk after a prune. Each prune goes in the history
 (`docker_prune`, `freed`, `time`).
 

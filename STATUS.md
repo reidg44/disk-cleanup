@@ -139,19 +139,19 @@ next piece of work, then `/reidg44-skills:next-ticket`.
 - `no_source_file_deletes_permanently` bans the word `unlink` anywhere in
   `src/`, comments and test names included.
 
-- Docker prune (#55, ADR 0004): `src/docker.rs` reads `docker system df`
-  and runs `docker builder prune --all --force`, then `docker image prune
-  --force` (never `docker system prune`, which also removes stopped
-  containers and unused networks). The
-  picker's last row, `Group::DockerPrune`, holds a stand-in `Candidate`
-  that `Picker::ticked`, the treemap, and `x` skip. `tui::run` returns a
-  `Choice` (candidates plus `docker_prune`). With no terminal, only
-  `clean --yes` prunes. History lines `{"docker_prune":true,...}` don't
-  parse as `HistoryEntry`, so `restore` skips them. Tests use
-  `tests/fakes/docker` (daemon down unless `FAKE_DOCKER_DF` is set). The
-  row's size is an upper bound: `df` counts all unused images, a
-  prune removes only dangling ones. Not yet run against the real Docker (dry run
-  only).
+- Docker prune (#55, ADR 0004): `src/docker.rs` lists Docker items (build
+  cache entries, dangling images) from one `docker system df -v`, and
+  deletes the picked ones by ID: `docker builder prune --all --force
+  --filter id~=^(…)$`, then `docker image rm`. It lists them again right
+  before (drops any now in use) and after (freed = before - after; buildx's
+  own total overcounts entries an image shares). Each item is a `Row` in
+  `Group::DockerPrune` with `Row::docker` set and a stand-in `Candidate`
+  that `Picker::ticked`, the treemap, and `x` skip. Pruning a cache entry
+  that others build on silently frees 0 B, so `Picker::set_tick` keeps
+  linked ticks together. `tui::run` returns a `Choice` (candidates plus
+  `docker_items`). History lines `{"docker_prune":true,...}` don't parse as
+  `HistoryEntry`, so `restore` skips them. Tests use `tests/fakes/docker`
+  (daemon down unless `FAKE_DOCKER_DF` is set).
 - Untrashable space (#33): `src/untrashable.rs`, read only by `scan`
   (`untrashable` in `src/main.rs`, macOS only) and rendered by
   `report::render_untrashable` after the total. Docker's image is looked
