@@ -1,0 +1,33 @@
+#!/bin/sh
+# Fake `docker` that tests/common puts first on PATH, so no test reads or
+# prunes the real Docker. Each call's arguments go to $FAKE_DOCKER_LOG, if
+# set. Only two commands work:
+# - `system df --format {{json .}}` prints the file $FAKE_DOCKER_DF names.
+#   With it unset, the daemon is "down": it fails as Docker does.
+# - `system prune --force` prints "Total reclaimed space: $FAKE_DOCKER_FREED"
+#   (0B if unset), or fails when $FAKE_DOCKER_PRUNE_FAILS is set.
+# Anything else (`--volumes`, `--all`, other commands) fails.
+if [ -n "$FAKE_DOCKER_LOG" ]; then
+    echo "$*" >> "$FAKE_DOCKER_LOG"
+fi
+if [ "$1" = system ] && [ "$2" = df ] && [ "$3" = --format ] && [ "$4" = '{{json .}}' ] && [ $# -eq 4 ]; then
+    if [ -z "$FAKE_DOCKER_DF" ]; then
+        echo "Cannot connect to the Docker daemon. Is the docker daemon running?" >&2
+        exit 1
+    fi
+    cat "$FAKE_DOCKER_DF"
+    exit 0
+fi
+if [ "$1" = system ] && [ "$2" = prune ] && [ "$3" = --force ] && [ $# -eq 3 ]; then
+    if [ -n "$FAKE_DOCKER_PRUNE_FAILS" ]; then
+        echo "prune failed on purpose" >&2
+        exit 1
+    fi
+    echo "Deleted build cache objects:"
+    echo "abc123"
+    echo ""
+    echo "Total reclaimed space: ${FAKE_DOCKER_FREED:-0B}"
+    exit 0
+fi
+echo "fake docker: refused: $*" >&2
+exit 1

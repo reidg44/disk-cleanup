@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use ratatui::layout::{Position, Rect};
 
+use crate::docker::DOCKER_PRUNE_NAME;
 use crate::plan::TrashPlan;
 use crate::restore::{Restorability, Restorable};
 use crate::scan::{Candidate, ClutterKind};
@@ -54,6 +55,10 @@ pub enum Group {
     Kind(ClutterKind),
     /// `restore`: one `clean` run, counted from the newest (0).
     Run(usize),
+    /// `clean`: the Docker prune row, listed last. It isn't a candidate:
+    /// confirming it runs `docker system prune`, which frees space for good
+    /// (ADR 0004).
+    DockerPrune,
 }
 
 impl From<ClutterKind> for Group {
@@ -217,6 +222,15 @@ pub const IN_USE_MESSAGE: &str = "In use (its owner is running), so it can't be 
 /// The message when Space lands on the treemap's `N more` block.
 pub const MORE_MESSAGE: &str = "Small candidates share this block: tick them in the list.";
 
+/// The Docker prune row's group name, in its header and the confirm dialog.
+pub const DOCKER_PRUNE_LABEL: &str = "Docker prune";
+
+/// The Docker prune row's group title.
+pub const DOCKER_PRUNE_TITLE: &str = "Docker prune, frees space for good";
+
+/// Why the Docker prune row is never pre-ticked, for its Details box.
+pub const DOCKER_PRUNE_REASON: &str = "Never pre-ticked: a prune can't be undone, even by restore.";
+
 /// The message when Enter is pressed with nothing ticked.
 pub const NOTHING_TICKED_MESSAGE: &str = "Nothing ticked";
 
@@ -312,6 +326,46 @@ impl Picker {
         }
     }
 
+    /// Adds the Docker prune row: what `docker system prune` would free,
+    /// `reclaimable_size` (images, containers, build cache; never volumes).
+    /// The row holds a stand-in [`Candidate`] so it draws like the others;
+    /// its group, [`Group::DockerPrune`], is what keeps it out of
+    /// [`Picker::ticked`], the treemap, and the exclude prompt. Its
+    /// `never_pre_ticked` keeps `a` off it.
+    ///
+    /// It starts unticked, `a` never ticks it, and [`Picker::ticked`] leaves
+    /// it out; [`Picker::docker_prune_ticked`] says whether it is ticked.
+    #[must_use]
+    pub fn with_docker_prune(mut self, reclaimable_size: u64) -> Self {
+        self.rows.push(Row {
+            candidate: Candidate {
+                // Only picks the row's colors: its group is what marks it.
+                clutter_kind: ClutterKind::ToolCache,
+                path: PathBuf::from(DOCKER_PRUNE_NAME),
+                reclaimable_size,
+                owners: Vec::new(),
+                in_use: false,
+                never_pre_ticked: Some(DOCKER_PRUNE_REASON),
+            },
+            ticked: false,
+            pre_tickable: false,
+            group: Group::DockerPrune,
+            lock: None,
+        });
+        sort_rows(&mut self.rows);
+        self
+    }
+
+    /// What the ticked Docker prune row would free, or `None` when there is
+    /// no such row or it isn't ticked.
+    #[must_use]
+    pub fn docker_prune_ticked(&self) -> Option<u64> {
+        self.rows
+            .iter()
+            .find(|r| r.group == Group::DockerPrune && r.ticked)
+            .map(|r| r.candidate.reclaimable_size)
+    }
+
     /// What the picker is for.
     #[must_use]
     pub fn purpose(&self) -> Purpose {
@@ -325,6 +379,7 @@ impl Picker {
         match group {
             Group::Kind(kind) => kind.group_title().to_owned(),
             Group::Run(i) => self.run_titles.get(i).cloned().unwrap_or_default(),
+            Group::DockerPrune => DOCKER_PRUNE_TITLE.to_owned(),
         }
     }
 
@@ -375,7 +430,7 @@ impl Picker {
 
     /// Enter: the confirm step, or a message when nothing is ticked.
     fn enter(&mut self) -> Action {
-        if self.ticked_count() > 0 {
+        if self.ticked_count() > 0 || self.docker_prune_ticked().is_some() {
             return Action::Confirm;
         }
         self.message = Some(NOTHING_TICKED_MESSAGE.to_owned());
@@ -526,7 +581,12 @@ impl Picker {
     /// shows, largest first, then by path.
     #[must_use]
     pub fn treemap_order(&self) -> Vec<usize> {
-        let mut order = self.filtered();
+        // The Docker prune row isn't a candidate, so it gets no block.
+        let mut order: Vec<usize> = self
+            .filtered()
+            .into_iter()
+            .filter(|&i| self.rows[i].group != Group::DockerPrune)
+            .collect();
         order.sort_by(|&a, &b| {
             let (a, b) = (&self.rows[a].candidate, &self.rows[b].candidate);
             b.reclaimable_size
@@ -847,30 +907,35 @@ impl Picker {
         }
     }
 
-    /// The ticked candidates, in display order.
+    /// The ticked candidates, in display order. The Docker prune row isn't
+    /// one (see [`Picker::docker_prune_ticked`]).
     #[must_use]
     pub fn ticked(&self) -> Vec<Candidate> {
-        self.rows
-            .iter()
-            .filter(|r| r.ticked)
+        self.ticked_candidate_rows()
             .map(|r| r.candidate.clone())
             .collect()
     }
 
-    /// How many rows are ticked.
+    /// How many candidates are ticked (not counting the Docker prune row).
     #[must_use]
     pub fn ticked_count(&self) -> usize {
-        self.rows.iter().filter(|r| r.ticked).count()
+        self.ticked_candidate_rows().count()
     }
 
-    /// Sum of the reclaimable sizes of the ticked candidates.
+    /// Sum of the reclaimable sizes of the ticked candidates (not counting
+    /// the Docker prune row).
     #[must_use]
     pub fn ticked_reclaimable_size(&self) -> u64 {
-        self.rows
-            .iter()
-            .filter(|r| r.ticked)
+        self.ticked_candidate_rows()
             .map(|r| r.candidate.reclaimable_size)
             .sum()
+    }
+
+    /// The ticked rows that are candidates: all but the Docker prune row.
+    fn ticked_candidate_rows(&self) -> impl Iterator<Item = &Row> {
+        self.rows
+            .iter()
+            .filter(|r| r.ticked && r.group != Group::DockerPrune)
     }
 }
 
@@ -1927,5 +1992,47 @@ mod tests {
         picker.click_treemap(x, y, false);
         assert_eq!(picker.ticked_count(), 3);
         assert_eq!(picker.cursor(), 0);
+    }
+
+    #[test]
+    fn docker_prune_row_comes_last_unticked_and_a_never_ticks_it() {
+        let mut picker = mixed().with_docker_prune(4_000);
+        let last = picker.rows().last().unwrap();
+        assert_eq!(last.group, Group::DockerPrune);
+        assert!(!last.ticked);
+        assert_eq!(last.candidate.reclaimable_size, 4_000);
+        assert_eq!(picker.docker_prune_ticked(), None);
+        picker.handle(Key::Char('a'));
+        assert_eq!(picker.docker_prune_ticked(), None);
+        assert_eq!(picker.group_title(Group::DockerPrune), DOCKER_PRUNE_TITLE);
+    }
+
+    #[test]
+    fn ticked_docker_prune_row_is_not_a_candidate() {
+        let mut picker = mixed().with_docker_prune(4_000);
+        let before = (picker.ticked_count(), picker.ticked_reclaimable_size());
+        let number = picker.rows().len();
+        picker.toggle(number).unwrap();
+        assert_eq!(picker.docker_prune_ticked(), Some(4_000));
+        assert_eq!(
+            (picker.ticked_count(), picker.ticked_reclaimable_size()),
+            before
+        );
+        assert!(
+            picker
+                .ticked()
+                .iter()
+                .all(|c| c.path != Path::new(DOCKER_PRUNE_NAME))
+        );
+    }
+
+    #[test]
+    fn enter_confirms_with_only_the_docker_prune_row_ticked() {
+        let mut picker = mixed().with_docker_prune(4_000);
+        picker.handle(Key::Char('n'));
+        assert_eq!(picker.handle(Key::Enter), Action::Continue);
+        let number = picker.rows().len();
+        picker.toggle(number).unwrap();
+        assert_eq!(picker.handle(Key::Enter), Action::Confirm);
     }
 }

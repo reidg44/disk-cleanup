@@ -81,6 +81,15 @@ reclaim it (through Docker, or `tmutil`), and gives Docker's image its
 disk size, not a reclaimable size. Listed under `untrashable` in JSON.
 _Avoid_: system data, hidden space, other clutter
 
+**Docker prune**:
+Running `docker system prune` (never with `--volumes` or `--all`) to free
+space inside Docker's disk image: the one thing the tool deletes for good
+(ADR 0004). `clean`'s picker shows it as its own row, last, sized by what
+`docker system df` calls reclaimable for images, containers, and build cache.
+It isn't a candidate: it is never pre-ticked, can't be excluded, and
+`restore` can't undo it. With no terminal, only `clean --yes` runs it.
+_Avoid_: Docker cleanup, Docker candidate
+
 ## Workflow
 
 **Scan**:
@@ -128,13 +137,13 @@ _Avoid_: selector, menu
 
 **Trash**:
 Moving clutter to the operating system's Trash, where the user can still restore
-it. The only way the tool removes anything. Space comes back only when the user
-empties the Trash.
+it. The only way the tool removes clutter (a Docker prune isn't clutter). Space
+comes back only when the user empties the Trash.
 _Avoid_: delete, remove, clean
 
 **History**:
 The running record of every candidate the tool has trashed, when, and where
-it landed in the Trash.
+it landed in the Trash, plus each Docker prune and what it freed.
 _Avoid_: log, audit trail, journal
 
 **Restore**:

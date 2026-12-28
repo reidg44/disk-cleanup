@@ -19,8 +19,8 @@ still stored as a secret. GitHub's workload federation for apps (Dec 2026
 preview) would remove the key, but only for organization-owned apps, and
 `reidg44` is a personal account.
 
-No ready tickets are left: v1 through #44 (mouse support in the picker)
-is done, and `gh issue list --state closed` has the rest. Next:
+No ready tickets are left: v1 through #55 (Docker prune in `clean`'s
+picker) is done, and `gh issue list --state closed` has the rest. Next:
 `/reidg44-skills:generate-ideas` or `/reidg44-skills:new-ticket` for the
 next piece of work, then `/reidg44-skills:next-ticket`.
 
@@ -139,6 +139,17 @@ next piece of work, then `/reidg44-skills:next-ticket`.
 - `no_source_file_deletes_permanently` bans the word `unlink` anywhere in
   `src/`, comments and test names included.
 
+- Docker prune (#55, ADR 0004): `src/docker.rs` reads `docker system df`
+  and runs `docker system prune --force` (never `--volumes`/`--all`). The
+  picker's last row, `Group::DockerPrune`, holds a stand-in `Candidate`
+  that `Picker::ticked`, the treemap, and `x` skip. `tui::run` returns a
+  `Choice` (candidates plus `docker_prune`). With no terminal, only
+  `clean --yes` prunes. History lines `{"docker_prune":true,...}` don't
+  parse as `HistoryEntry`, so `restore` skips them. Tests use
+  `tests/fakes/docker` (daemon down unless `FAKE_DOCKER_DF` is set). The
+  row's size is an upper bound: `df` counts all unused images, a plain
+  prune only dangling ones. Not yet run against the real Docker (dry run
+  only).
 - Untrashable space (#33): `src/untrashable.rs`, read only by `scan`
   (`untrashable` in `src/main.rs`, macOS only) and rendered by
   `report::render_untrashable` after the total. Docker's image is looked

@@ -26,7 +26,9 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
-use crate::picker::{Action, Entry, Group, Key, Picker, Purpose, Row, TreemapCursor};
+use crate::picker::{
+    Action, DOCKER_PRUNE_LABEL, Entry, Group, Key, Picker, Purpose, Row, TreemapCursor,
+};
 use crate::report::{candidates, human_size};
 use crate::scan::{Candidate, ClutterKind};
 
@@ -119,14 +121,24 @@ pub enum Outcome {
     /// Keep going.
     Continue,
     /// The user answered `y` in the confirm dialog: trash (or restore)
-    /// these.
-    Chosen(Vec<Candidate>),
+    /// these, and prune Docker if its row was ticked.
+    Chosen(Choice),
     /// The user answered `y` to "Exclude <path> from every scan?": add the
     /// path to the config's excludes, then tell the screen how it went
     /// ([`Screen::excluded`]).
     Exclude(PathBuf),
     /// Leave without trashing or restoring anything.
     Quit,
+}
+
+/// What the user confirmed with `y`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    /// The candidates to trash (or, for `restore`, to put back).
+    pub candidates: Vec<Candidate>,
+    /// What the ticked Docker prune row would free, or `None` when it
+    /// wasn't ticked: then no `docker` command that changes anything runs.
+    pub docker_prune: Option<u64>,
 }
 
 /// The full-screen picker's state: the picker, and whether the confirm
@@ -312,7 +324,12 @@ impl Screen {
         }
         if self.confirming {
             match key {
-                Key::Char('y' | 'Y') => return Outcome::Chosen(self.picker.ticked()),
+                Key::Char('y' | 'Y') => {
+                    return Outcome::Chosen(Choice {
+                        candidates: self.picker.ticked(),
+                        docker_prune: self.picker.docker_prune_ticked(),
+                    });
+                }
                 Key::Char('n' | 'N') | Key::Esc | Key::Enter => self.confirming = false,
                 Key::Char('q') | Key::CtrlC => return Outcome::Quit,
                 _ => {}
@@ -340,7 +357,11 @@ impl Screen {
             && !self.picker.is_treemap()
             && self.picker.purpose() == Purpose::Trash
         {
-            self.excluding = self.picker.cursor_row().map(|r| r.candidate.path.clone());
+            self.excluding = self
+                .picker
+                .cursor_row()
+                .filter(|r| r.group != Group::DockerPrune)
+                .map(|r| r.candidate.path.clone());
             return Outcome::Continue;
         }
         match self.picker.handle(key) {
@@ -375,7 +396,7 @@ pub fn too_small(width: u16, height: u16) -> bool {
 pub fn run(
     picker: Picker,
     exclude: &dyn Fn(&Path) -> Result<(), String>,
-) -> io::Result<Option<Vec<Candidate>>> {
+) -> io::Result<Option<Choice>> {
     let mut terminal = ratatui::try_init()?;
     release_mouse_on_panic();
     let result = execute!(io::stdout(), EnableMouseCapture)
@@ -403,7 +424,7 @@ fn event_loop(
     terminal: &mut DefaultTerminal,
     mut screen: Screen,
     exclude: &dyn Fn(&Path) -> Result<(), String>,
-) -> io::Result<Option<Vec<Candidate>>> {
+) -> io::Result<Option<Choice>> {
     terminal.draw(|frame| draw(frame, &screen))?;
     loop {
         let key = match event::read()? {
@@ -791,6 +812,7 @@ fn group_label(picker: &Picker, group: Group) -> String {
     match group {
         Group::Kind(kind) => group_name(kind).to_owned(),
         Group::Run(_) => picker.group_title(group),
+        Group::DockerPrune => DOCKER_PRUNE_LABEL.to_owned(),
     }
 }
 
@@ -798,7 +820,7 @@ fn group_label(picker: &Picker, group: Group) -> String {
 fn group_color(group: Group) -> Color {
     match group {
         Group::Kind(kind) => kind_color(kind),
-        Group::Run(_) => Color::Cyan,
+        Group::Run(_) | Group::DockerPrune => Color::Cyan,
     }
 }
 
@@ -1218,24 +1240,30 @@ fn restore_hint_tiers() -> Vec<Vec<Span<'static>>> {
 /// The confirm dialog, centered over the picker: the total, the ticked
 /// count and size per group, and the keys.
 fn draw_dialog(frame: &mut Frame, picker: &Picker, area: Rect) {
-    let mut lines = vec![
-        Line::from(format!(
+    let prune = picker.docker_prune_ticked();
+    let only_prune = prune.is_some() && picker.ticked_count() == 0;
+    let title = match (picker.purpose(), prune) {
+        (Purpose::Trash, Some(size)) if only_prune => {
+            format!("Prune Docker, {}?", human_size(size))
+        }
+        (purpose, _) => format!(
             "{} {}, {}?",
-            match picker.purpose() {
+            match purpose {
                 Purpose::Trash => "Trash",
                 Purpose::Restore => "Restore",
             },
             candidates(picker.ticked_count()),
             human_size(picker.ticked_reclaimable_size())
-        ))
-        .bold(),
-        Line::from(""),
-    ];
+        ),
+    };
+    let mut lines = vec![Line::from(title).bold(), Line::from("")];
     for kind in ClutterKind::ALL {
         let ticked: Vec<&Row> = picker
             .rows()
             .iter()
-            .filter(|r| r.ticked && r.candidate.clutter_kind == kind)
+            .filter(|r| {
+                r.ticked && r.group != Group::DockerPrune && r.candidate.clutter_kind == kind
+            })
             .collect();
         if !ticked.is_empty() {
             let size = ticked.iter().map(|r| r.candidate.reclaimable_size).sum();
@@ -1247,10 +1275,25 @@ fn draw_dialog(frame: &mut Frame, picker: &Picker, area: Rect) {
             )));
         }
     }
+    if let Some(size) = picker.docker_prune_ticked() {
+        lines.push(Line::from(format!(
+            "  {:<20}{:>3}  {:>9}",
+            DOCKER_PRUNE_LABEL,
+            "",
+            human_size(size)
+        )));
+        lines.push(
+            Line::from("  Permanent: restore can't undo it.")
+                .red()
+                .bold(),
+        );
+    }
     lines.push(Line::from(""));
     lines.push(Line::from(vec![
         Span::raw("y").bold(),
         Span::raw(match picker.purpose() {
+            Purpose::Trash if only_prune => " prune   ",
+            Purpose::Trash if prune.is_some() => " trash and prune   ",
             Purpose::Trash => " trash   ",
             Purpose::Restore => " restore   ",
         }),
@@ -1398,10 +1441,20 @@ fn help_lines(purpose: Purpose) -> Vec<Line<'static>> {
             Span::styled("cursor", cursor_bar(&Line::from("cursor"), 6).style),
             words("   the row the keys act on"),
         ]),
-        Line::from(""),
-        Line::from(" Keys").bold(),
     ];
+    lines.push(Line::from(""));
+    lines.push(Line::from(" Keys").bold());
     lines.extend(help_keys(restoring));
+    // Last, so a small window cuts it before any key.
+    if !restoring {
+        lines.push(Line::from(vec![
+            words("  "),
+            Span::raw(DOCKER_PRUNE_LABEL)
+                .fg(group_color(Group::DockerPrune))
+                .bold(),
+            words("  deletes for good; never pre-ticked"),
+        ]));
+    }
     lines.push(Line::from(""));
     lines.push(Line::from(" Any key closes this.").dim());
     lines
@@ -1712,8 +1765,9 @@ mod tests {
         let Outcome::Chosen(chosen) = screen.handle(Key::Char('y'), false) else {
             panic!("y trashes");
         };
-        assert_eq!(chosen, screen.picker().ticked());
-        assert_eq!(chosen.len(), 3);
+        assert_eq!(chosen.candidates, screen.picker().ticked());
+        assert_eq!(chosen.candidates.len(), 3);
+        assert_eq!(chosen.docker_prune, None);
     }
 
     #[test]
@@ -2028,7 +2082,7 @@ mod tests {
         let Outcome::Chosen(chosen) = screen.handle(Key::Char('y'), false) else {
             panic!("y restores");
         };
-        let paths: Vec<PathBuf> = chosen.into_iter().map(|c| c.path).collect();
+        let paths: Vec<PathBuf> = chosen.candidates.into_iter().map(|c| c.path).collect();
         assert_eq!(paths, vec![PathBuf::from("/new/b/node_modules")]);
         // n goes back, q quits: nothing is chosen.
         let mut screen = restore_screen(&[Key::Enter]);
@@ -2631,5 +2685,63 @@ mod tests {
         assert!(line.width() <= usize::from(MIN_WIDTH), "{}", line.width());
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
         assert!(text.contains(" m "), "{text:?}");
+    }
+
+    /// The sample screen with the Docker prune row (6 MB), after `keys`.
+    fn docker_screen(keys: &[Key]) -> Screen {
+        let mut screen = Screen::new(sample().with_docker_prune(6_000_000));
+        for &key in keys {
+            assert_eq!(screen.handle(key, false), Outcome::Continue, "{key:?}");
+        }
+        screen
+    }
+
+    /// Moves the cursor onto the Docker prune row: it is listed last.
+    fn to_docker_row() -> Vec<Key> {
+        let screen = docker_screen(&[]);
+        let rows = screen.picker().visible().len();
+        vec![Key::Down; rows - 1]
+    }
+
+    #[test]
+    fn y_with_the_docker_row_ticked_chooses_the_prune_apart_from_the_candidates() {
+        let mut keys = to_docker_row();
+        keys.extend([Key::Space, Key::Enter]);
+        let mut screen = docker_screen(&keys);
+        assert!(screen.is_confirming());
+        let Outcome::Chosen(chosen) = screen.handle(Key::Char('y'), false) else {
+            panic!("y confirms");
+        };
+        assert_eq!(chosen.docker_prune, Some(6_000_000));
+        assert!(
+            chosen
+                .candidates
+                .iter()
+                .all(|c| c.path != Path::new(crate::docker::DOCKER_PRUNE_NAME))
+        );
+    }
+
+    #[test]
+    fn x_on_the_docker_row_opens_no_exclude_prompt() {
+        let mut keys = to_docker_row();
+        keys.push(Key::Char('x'));
+        let mut screen = docker_screen(&keys);
+        // Any key would answer an open prompt; `y` would exclude.
+        assert_eq!(screen.handle(Key::Char('y'), false), Outcome::Continue);
+    }
+
+    #[test]
+    fn docker_prune_snapshots() {
+        let row = docker_screen(&to_docker_row());
+        insta::assert_snapshot!("80x24_docker_row", render(&row, 80, 24).backend());
+        let mut keys = to_docker_row();
+        keys.extend([Key::Space, Key::Enter]);
+        let both = docker_screen(&keys);
+        insta::assert_snapshot!("80x24_docker_dialog", render(&both, 80, 24).backend());
+        let mut keys = vec![Key::Char('n')];
+        keys.extend(to_docker_row());
+        keys.extend([Key::Space, Key::Enter]);
+        let only = docker_screen(&keys);
+        insta::assert_snapshot!("80x24_docker_only_dialog", render(&only, 80, 24).backend());
     }
 }
