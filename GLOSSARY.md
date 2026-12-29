@@ -85,12 +85,13 @@ _Avoid_: system data, hidden space, other clutter
 Deleting Docker items to free space inside Docker's disk image: the one thing
 the tool deletes for good (ADR 0004). `clean`'s picker lists them as its last
 group, and only the ticked ones go. With no terminal, only `clean --yes` runs
-it, on all of them.
+it, on all of them but a separate builder's build cache.
 _Avoid_: Docker cleanup, Docker candidate
 
 **Docker item**:
-One thing a Docker prune can delete: one build step's cache, or one dangling
-image (no tag, no container). Never a container, network, tagged image, or
+One thing a Docker prune can delete: one build step's cache, in Docker's own
+builder or a separate one (a `docker buildx create` container), or one
+dangling image (no tag, no container). Never a container, network, tagged image, or
 volume. It isn't a candidate: it is never pre-ticked, can't be excluded, and
 `restore` can't undo it. Docker keeps a step while a step built on it is
 there, so their ticks go together.

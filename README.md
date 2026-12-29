@@ -229,10 +229,14 @@ needs a window of at least 60x10. Without a terminal (piped or scripted),
 
 When Docker is running, the picker's last group is **Docker prune**. It
 lists what `docker builder prune -af && docker image prune -f` would delete,
-one row each, so you can pick:
+and other builders' cache, one row each, so you can pick:
 
 - **Build cache**, one row per build step, named after it (`RUN npm ci`).
 - **Dangling images**: ones with no tag that no container uses.
+- **A separate builder's build cache.** A builder made with `docker buildx
+  create` runs in its own container and keeps its own cache, which `docker
+  builder prune` doesn't reach. When it is running, its entries are listed
+  too, and the Details box names the builder.
 
 Docker keeps a step while a later step built on it is there. So ticking a
 step also ticks the steps built on it, and unticking one unticks the steps
@@ -248,7 +252,7 @@ prune them yourself with `docker volume prune` once you've checked what's in
 them.
 
 Without a terminal, `clean` lists the items, and `clean --yes` deletes them
-all. `--trash` alone never prunes. When Docker has nothing to prune or isn't
+all, except a separate builder's cache: only the picker deletes that. `--trash` alone never prunes. When Docker has nothing to prune or isn't
 running, the group's header says so. Docker Desktop's disk image can take
 a while to shrink on disk after a prune. Each prune goes in the history
 (`docker_prune`, `freed`, `time`).

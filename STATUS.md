@@ -150,7 +150,9 @@ next piece of work, then `/reidg44-skills:next-ticket`.
   that others build on silently frees 0 B, so `Picker::set_tick` keeps
   linked ticks together. `tui::run` returns a `Choice` (candidates plus
   `docker_items`). History lines `{"docker_prune":true,...}` don't parse as
-  `HistoryEntry`, so `restore` skips them. Tests use `tests/fakes/docker`
+  `HistoryEntry`, so `restore` skips them. Separate builders (running
+  `buildx_buildkit_*` containers) are read and pruned with `docker exec …
+  buildctl`; `--yes` leaves them out (`yes_items`). Tests use `tests/fakes/docker`
   (daemon down unless `FAKE_DOCKER_DF` is set).
 - Untrashable space (#33): `src/untrashable.rs`, read only by `scan`
   (`untrashable` in `src/main.rs`, macOS only) and rendered by

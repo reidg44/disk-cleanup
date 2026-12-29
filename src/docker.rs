@@ -6,13 +6,21 @@
 //! images, and volumes, which can hold data that is stored nowhere else, are
 //! never listed or touched.
 //!
-//! Only three `docker` commands ever run: `docker system df -v` to list the
-//! items, and, after the user's explicit consent, `docker builder prune` and
-//! `docker image rm`, each given the picked items' IDs. `docker` is found on
-//! `PATH`, so tests put a fake one first.
+//! A builder that runs in its own container (`docker buildx create`) keeps
+//! its own build cache, which `docker builder prune` doesn't reach. Its
+//! entries are listed too, but only the picker deletes them.
+//!
+//! These `docker` commands only read: `docker system df -v` lists the items,
+//! `docker ps` finds the other builders, and `buildctl du` in each lists its
+//! entries. These delete, after the user's explicit consent, and only the
+//! picked items' IDs: `docker builder prune`, `buildctl prune` in another
+//! builder, and `docker image rm`. `docker` is found on `PATH`, so tests put
+//! a fake one first.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 
@@ -50,6 +58,9 @@ impl NoDockerList {
 /// The start of a build step's description that only says how it ran.
 const EXEC_PREFIXES: [&str; 2] = ["mount / from exec /bin/sh -c ", "mount / from exec "];
 
+/// How the container of every builder that `docker buildx` made is named.
+const BUILDER_PREFIX: &str = "buildx_buildkit_";
+
 /// One thing a Docker prune can delete.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DockerItem {
@@ -76,6 +87,9 @@ pub enum DockerItemKind {
         /// Whether an image holds the same data, so deleting the cache
         /// alone frees nothing.
         shared: bool,
+        /// The container of the builder that holds it, or `None` for
+        /// Docker's own builder.
+        builder: Option<String>,
     },
     /// An image with no tag that no container uses.
     DanglingImage,
@@ -86,6 +100,23 @@ impl DockerItem {
     #[must_use]
     pub fn builds_on(&self, other: &Self) -> bool {
         matches!(&self.kind, DockerItemKind::BuildCache { parents, .. } if parents.contains(&other.id))
+            && self.other_builder() == other.other_builder()
+    }
+
+    /// The container of the builder that holds it, when that isn't Docker's
+    /// own builder.
+    #[must_use]
+    pub fn other_builder(&self) -> Option<&str> {
+        match &self.kind {
+            DockerItemKind::BuildCache { builder, .. } => builder.as_deref(),
+            DockerItemKind::DanglingImage => None,
+        }
+    }
+
+    /// Whether `self` and `other` are the same thing in Docker, listed at
+    /// different times.
+    fn is_same(&self, other: &Self) -> bool {
+        self.id == other.id && self.other_builder() == other.other_builder()
     }
 
     /// What it is and how old, for the Details box: "build cache, last used
@@ -96,8 +127,12 @@ impl DockerItem {
             DockerItemKind::BuildCache { .. } => ("build cache", "last used"),
             DockerItemKind::DanglingImage => ("dangling image", "created"),
         };
+        let what = self.other_builder().map_or_else(
+            || what.to_owned(),
+            |builder| format!("{what} in builder {}", builder_name(builder)),
+        );
         if self.age.is_empty() {
-            what.to_owned()
+            what
         } else {
             format!("{what}, {when} {}", self.age)
         }
@@ -167,6 +202,7 @@ pub fn parse_items(df_output: &str) -> Option<Vec<DockerItem>> {
                         .filter(|p| !p.is_empty())
                         .collect(),
                     shared,
+                    builder: None,
                 },
                 reclaimable_size: if shared {
                     0
@@ -198,6 +234,87 @@ pub fn parse_items(df_output: &str) -> Option<Vec<DockerItem>> {
     )
 }
 
+/// An entry in `buildctl du --format '{{json .}}'`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DuEntry {
+    id: String,
+    in_use: bool,
+    size: u64,
+    #[serde(default)]
+    shared: bool,
+    #[serde(default)]
+    parents: Option<Vec<String>>,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    last_used_at: Option<String>,
+}
+
+/// The unused build cache in the builder container `builder`, from its
+/// `buildctl du` output, as of `now`. `None` when the output isn't its list.
+#[must_use]
+fn parse_builder_items(du_output: &str, builder: &str, now: SystemTime) -> Option<Vec<DockerItem>> {
+    // An empty cache is `null`.
+    let entries: Option<Vec<DuEntry>> = serde_json::from_str(du_output).ok()?;
+    Some(
+        entries
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| !e.in_use && is_plain_id(&e.id))
+            .map(|e| DockerItem {
+                name: step_name(&e.description, &e.id),
+                kind: DockerItemKind::BuildCache {
+                    parents: e.parents.unwrap_or_default(),
+                    shared: e.shared,
+                    builder: Some(builder.to_owned()),
+                },
+                reclaimable_size: if e.shared { 0 } else { e.size },
+                age: e
+                    .last_used_at
+                    .and_then(|t| humantime::parse_rfc3339(&t).ok())
+                    .map_or_default(|t| ago(now.duration_since(t).unwrap_or_default())),
+                id: e.id,
+            })
+            .collect(),
+    )
+}
+
+/// The builders' containers in `docker ps` output, one name per line.
+fn builder_containers(ps_output: &str) -> Vec<String> {
+    ps_output
+        .lines()
+        .map(str::trim)
+        .filter(|name| {
+            name.starts_with(BUILDER_PREFIX)
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A builder's name, from its container's.
+fn builder_name(container: &str) -> &str {
+    container.strip_prefix(BUILDER_PREFIX).unwrap_or(container)
+}
+
+/// How long ago, in Docker's style: "3 days ago".
+fn ago(elapsed: Duration) -> String {
+    const HOUR: u64 = 60 * 60;
+    const DAY: u64 = 24 * HOUR;
+    let seconds = elapsed.as_secs();
+    let (count, one, many) = match seconds {
+        0..HOUR => return "less than an hour ago".to_owned(),
+        HOUR..DAY => (seconds / HOUR, "hour", "hours"),
+        _ if seconds < 14 * DAY => (seconds / DAY, "day", "days"),
+        _ if seconds < 60 * DAY => (seconds / (7 * DAY), "week", "weeks"),
+        _ => (seconds / (30 * DAY), "month", "months"),
+    };
+    format!("{count} {} ago", if count == 1 { one } else { many })
+}
+
 /// Whether `id` is only letters, digits, and the `:` of `sha256:`.
 fn is_plain_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == ':')
@@ -222,10 +339,43 @@ fn step_name(description: &str, id: &str) -> String {
         .map_or_else(|| text.clone(), |command| format!("RUN {command}"))
 }
 
-/// The dry run's lines: each item a prune would delete, largest first, and
-/// how to run it.
+/// The items `clean --yes` deletes: all but the ones in other builders,
+/// which only the picker deletes. That is what `docker builder prune -af &&
+/// docker image prune -f` would.
+#[must_use]
+pub fn yes_items(items: &[DockerItem]) -> Vec<DockerItem> {
+    items
+        .iter()
+        .filter(|item| item.other_builder().is_none())
+        .cloned()
+        .collect()
+}
+
+/// The dry run's lines: each item `clean --yes` would delete, largest first,
+/// how to run it, and what it leaves out.
 #[must_use]
 pub fn render_would_prune(items: &[DockerItem]) -> String {
+    let mut out = render_yes_items(&yes_items(items));
+    let mut left_out: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+    for item in items {
+        if let Some(builder) = item.other_builder() {
+            let sizes = left_out.entry(builder_name(builder)).or_default();
+            sizes.push(item.reclaimable_size);
+        }
+    }
+    for (builder, sizes) in left_out {
+        let _ = writeln!(
+            out,
+            "Left out {}, {}, in the separate builder {builder}: only the picker deletes them.",
+            count(sizes.len()),
+            crate::report::human_size(sizes.iter().sum())
+        );
+    }
+    out
+}
+
+/// The part of [`render_would_prune`] about the items `--yes` deletes.
+fn render_yes_items(items: &[DockerItem]) -> String {
     if items.is_empty() {
         return "Docker has no build cache or dangling images to prune.\n".to_owned();
     }
@@ -306,22 +456,35 @@ pub fn parse_size(text: &str) -> Option<u64> {
     Some(bytes)
 }
 
-/// Asks Docker what a prune can delete: runs `docker system df -v`, which
-/// only reads.
+/// Asks Docker what a prune can delete, in its own builder and in the other
+/// running ones. It only reads. A builder that doesn't answer is left out.
 ///
 /// # Errors
 ///
 /// When `docker` isn't on `PATH`, its daemon doesn't answer, or its answer
 /// can't be read.
 pub fn list_items() -> Result<Vec<DockerItem>, NoDockerList> {
-    let out = Command::new("docker")
-        .args(["system", "df", "-v", "--format", "{{json .}}"])
-        .output()
-        .map_err(|_| NoDockerList::NotRunning)?;
-    if !out.status.success() {
-        return Err(NoDockerList::NotRunning);
+    let df =
+        read(&["system", "df", "-v", "--format", "{{json .}}"]).ok_or(NoDockerList::NotRunning)?;
+    let mut items = parse_items(&df).ok_or(NoDockerList::Unreadable)?;
+    let filter = format!("name=^/?{BUILDER_PREFIX}");
+    let ps = read(&["ps", "--filter", &filter, "--format", "{{.Names}}"]).unwrap_or_default();
+    for builder in builder_containers(&ps) {
+        let du = read(&["exec", &builder, "buildctl", "du", "--format", "{{json .}}"]);
+        items.extend(
+            du.and_then(|du| parse_builder_items(&du, &builder, SystemTime::now()))
+                .unwrap_or_default(),
+        );
     }
-    parse_items(&String::from_utf8_lossy(&out.stdout)).ok_or(NoDockerList::Unreadable)
+    Ok(items)
+}
+
+/// What a `docker` command that only reads prints, or `None` when it fails.
+fn read(args: &[&str]) -> Option<String> {
+    let out = Command::new("docker").args(args).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// What a prune did.
@@ -350,7 +513,7 @@ pub fn prune(picked: &[DockerItem]) -> Pruned {
         Ok(items) => items,
         Err(why) => return failed(why.note()),
     };
-    let is_picked = |item: &&DockerItem| picked.iter().any(|p| p.id == item.id);
+    let is_picked = |item: &&DockerItem| picked.iter().any(|p| p.is_same(item));
     let (images, cache): (Vec<&DockerItem>, Vec<&DockerItem>) = before
         .iter()
         .filter(is_picked)
@@ -374,15 +537,25 @@ pub fn prune(picked: &[DockerItem]) -> Pruned {
     }
 }
 
-/// Deletes these build cache entries, and no others. `--all` only lets the
-/// filter match every type of entry.
+/// Deletes these build cache entries, and no others, each in the builder
+/// that holds it: Docker's own first. `--all` only lets the filter match
+/// every type of entry.
 fn delete_build_cache(cache: &[&DockerItem]) -> Result<(), String> {
-    if cache.is_empty() {
-        return Ok(());
+    let mut by_builder: BTreeMap<Option<&str>, Vec<&str>> = BTreeMap::new();
+    for item in cache {
+        let ids = by_builder.entry(item.other_builder()).or_default();
+        ids.push(&item.id);
     }
-    let ids: Vec<&str> = cache.iter().map(|c| c.id.as_str()).collect();
-    let filter = format!("id~=^({})$", ids.join("|"));
-    run(&["builder", "prune", "--all", "--force", "--filter", &filter])
+    for (builder, ids) in by_builder {
+        let filter = format!("id~=^({})$", ids.join("|"));
+        match builder {
+            None => run(&["builder", "prune", "--all", "--force", "--filter", &filter])?,
+            Some(builder) => run(&[
+                "exec", builder, "buildctl", "prune", "--all", "--filter", &filter,
+            ])?,
+        }
+    }
+    Ok(())
 }
 
 /// Deletes these images. Without `--force`, so Docker refuses one that a
@@ -422,6 +595,7 @@ pub(crate) fn sample_items() -> Vec<DockerItem> {
         kind: DockerItemKind::BuildCache {
             parents: vec![parent.to_owned()],
             shared,
+            builder: None,
         },
         name: name.to_owned(),
         reclaimable_size: size,
@@ -500,6 +674,94 @@ mod tests {
         assert!(items[0].builds_on(&items[2]));
         assert!(!items[0].builds_on(&items[1]));
         assert!(!items[3].builds_on(&items[0]));
+    }
+
+    /// `BuildKit` 0.33's real `buildctl du` output, trimmed: a step, the step
+    /// built on it, and an entry in use.
+    const DU: &str = r#"[
+{"id":"aaa","inUse":false,"size":628710000,"lastUsedAt":"2026-10-11T12:57:51.624230585Z","parents":null,"description":"pulled from docker.io/library/python:3.13","shared":false},
+{"id":"bbb","inUse":false,"size":20480,"lastUsedAt":"2026-12-28T12:57:51Z","parents":["aaa"],"description":"[stage-0 5/5] COPY handler.py /var/task/","shared":false},
+{"id":"busy","inUse":true,"size":1,"description":"","shared":false}]"#;
+
+    fn builder_items() -> Vec<DockerItem> {
+        let now = humantime::parse_rfc3339("2026-12-29T13:00:00Z").unwrap();
+        parse_builder_items(DU, "buildx_buildkit_ci0", now).unwrap()
+    }
+
+    #[test]
+    fn lists_the_unused_build_cache_of_another_builder() {
+        let items = builder_items();
+        let shown: Vec<(&str, u64, String)> = items
+            .iter()
+            .map(|i| (i.name.as_str(), i.reclaimable_size, i.about()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "pulled from docker.io/library/python:3.13",
+                    628_710_000,
+                    "build cache in builder ci0, last used 2 months ago".to_owned()
+                ),
+                (
+                    "[stage-0 5/5] COPY handler.py /var/task/",
+                    20_480,
+                    "build cache in builder ci0, last used 1 day ago".to_owned()
+                ),
+            ]
+        );
+        assert!(items[1].builds_on(&items[0]));
+        let now = SystemTime::now();
+        assert_eq!(parse_builder_items("null", "b", now), Some(Vec::new()));
+        assert_eq!(parse_builder_items("error", "b", now), None);
+    }
+
+    #[test]
+    fn the_same_id_in_two_builders_is_two_items() {
+        let own = parse_items(DF).unwrap();
+        let other = builder_items();
+        assert_eq!(own[0].id, other[0].id);
+        assert!(!own[0].is_same(&other[0]));
+        assert!(!own[1].builds_on(&other[0]));
+        assert!(!other[1].builds_on(&own[0]));
+    }
+
+    #[test]
+    fn yes_leaves_other_builders_to_the_picker() {
+        let mut items = parse_items(DF).unwrap();
+        let own = items.clone();
+        items.extend(builder_items());
+        assert_eq!(yes_items(&items), own);
+        let text = render_would_prune(&items);
+        assert!(
+            text.contains("would delete 4 Docker items, 1.2 GB"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Left out 2 Docker items, 628.7 MB, in the separate builder ci0"),
+            "{text}"
+        );
+        assert!(!text.contains("handler.py"), "{text}");
+    }
+
+    #[test]
+    fn only_builders_containers_are_asked() {
+        assert_eq!(
+            builder_containers(
+                "buildx_buildkit_ci0\nmy_buildx_buildkit_x\nbuildx_buildkit_a b\n\n"
+            ),
+            ["buildx_buildkit_ci0"]
+        );
+    }
+
+    #[test]
+    fn ago_counts_in_the_largest_fitting_unit() {
+        let hours = |h: u64| ago(Duration::from_secs(h * 60 * 60));
+        assert_eq!(hours(0), "less than an hour ago");
+        assert_eq!(hours(1), "1 hour ago");
+        assert_eq!(hours(24 * 13), "13 days ago");
+        assert_eq!(hours(24 * 14), "2 weeks ago");
+        assert_eq!(hours(24 * 79), "2 months ago");
     }
 
     #[test]

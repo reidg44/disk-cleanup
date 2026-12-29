@@ -86,8 +86,8 @@ row can't be ticked), driven by
 - The tool only ever moves files to the Trash, and back out of it with
   `restore`. Never hard-delete, under any flag (ADR 0002). The one
   exception is Docker prune (`src/docker.rs`, ADR 0004): only
-  `docker builder prune` filtered to the picked IDs, then `docker image rm`
-  of the picked IDs (never `docker system prune`, tagged images, containers,
+  `docker builder prune` (`buildctl prune` inside a separate builder's
+  container) filtered to the picked IDs, then `docker image rm` of the picked IDs (never `docker system prune`, tagged images, containers,
   or volumes), and only
   after the picker's confirm or `clean --yes`.
 - Nothing is trashed without explicit consent: confirming a selection in the

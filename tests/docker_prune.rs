@@ -74,6 +74,7 @@ impl FakeDocker {
 }
 
 const DF_CALL: &str = "system df -v --format {{json .}}";
+const PS_CALL: &str = "ps --filter name=^/?buildx_buildkit_ --format {{.Names}}";
 const CACHE_CALL: &str = "builder prune --all --force --filter id~=^(deps|copy)$";
 const IMAGES_CALL: &str = "image rm sha256:0123";
 
@@ -101,7 +102,7 @@ fn a_dry_run_lists_what_a_prune_would_delete_and_deletes_nothing() {
         assert!(stdout.contains(part), "{part}: {stdout}");
     }
     assert!(!stdout.contains("python"), "{stdout}");
-    assert_eq!(docker.calls(), [DF_CALL]);
+    assert_eq!(docker.calls(), [DF_CALL, PS_CALL]);
     assert_eq!(history(home.path()), "");
 }
 
@@ -112,7 +113,7 @@ fn trash_without_yes_never_prunes() {
     let docker = FakeDocker::new();
     let out = docker.clean(home.path(), &["--trash"], &[]);
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(docker.calls(), [DF_CALL]);
+    assert_eq!(docker.calls(), [DF_CALL, PS_CALL]);
     assert!(
         text(&out.stdout).contains("would delete"),
         "{}",
@@ -129,7 +130,16 @@ fn yes_deletes_every_listed_item_by_id_and_records_what_it_freed() {
     // Listed for the run, again right before deleting, and after.
     assert_eq!(
         docker.calls(),
-        [DF_CALL, DF_CALL, CACHE_CALL, IMAGES_CALL, DF_CALL]
+        [
+            DF_CALL,
+            PS_CALL,
+            DF_CALL,
+            PS_CALL,
+            CACHE_CALL,
+            IMAGES_CALL,
+            DF_CALL,
+            PS_CALL
+        ]
     );
     let stdout = text(&out.stdout);
     assert!(stdout.contains("Docker freed 1.6 GB."), "{stdout}");
@@ -170,7 +180,7 @@ fn with_nothing_to_prune_yes_deletes_nothing() {
     fs::write(docker.df(), df("", "")).unwrap();
     let out = docker.clean(home.path(), &["--yes"], &[]);
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(docker.calls(), [DF_CALL]);
+    assert_eq!(docker.calls(), [DF_CALL, PS_CALL]);
     assert!(
         text(&out.stdout).contains("no build cache or dangling images"),
         "{}",
@@ -218,7 +228,12 @@ fn a_failed_build_cache_delete_stops_there_and_records_nothing() {
         stderr.contains("builder delete failed on purpose"),
         "{stderr}"
     );
-    assert_eq!(docker.calls(), [DF_CALL, DF_CALL, CACHE_CALL, DF_CALL]);
+    assert_eq!(
+        docker.calls(),
+        [
+            DF_CALL, PS_CALL, DF_CALL, PS_CALL, CACHE_CALL, DF_CALL, PS_CALL
+        ]
+    );
     assert_eq!(history(home.path()), "");
 }
 
@@ -238,4 +253,28 @@ fn a_failed_image_delete_still_records_the_build_cache_it_freed() {
     let history = history(home.path());
     let line: serde_json::Value = serde_json::from_str(history.trim()).unwrap();
     assert_eq!(line["freed"], 400_000_000_u64);
+}
+
+/// One entry in a separate builder.
+const DU: &str = r#"[{"id":"layer","inUse":false,"size":628710000,"lastUsedAt":"2026-10-11T12:57:51Z","parents":null,"description":"pulled from python:3.13","shared":false}]"#;
+
+#[test]
+fn yes_leaves_a_separate_builders_cache_alone_and_the_dry_run_says_so() {
+    let home = tempfile::tempdir().unwrap();
+    let docker = FakeDocker::new();
+    fs::write(docker.dir.path().join("df.json.du"), DU).unwrap();
+    let out = docker.clean(home.path(), &[], &[]);
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("Left out 1 Docker item, 628.7 MB, in the separate builder ci0"),
+        "{stdout}"
+    );
+    let out = docker.clean(home.path(), &["--yes"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("Docker freed 1.6 GB."));
+    assert!(
+        !docker.calls().iter().any(|c| c.contains("buildctl prune")),
+        "{:?}",
+        docker.calls()
+    );
 }

@@ -15,10 +15,16 @@ and only behind consent that says it is permanent:
 - Docker won't delete a build cache entry while another one builds on it,
   and says nothing when it skips one. So the picker ticks and unticks such
   entries together: the ticks are always exactly what goes.
+- A separate builder (a running `buildx_buildkit_*` container) has its own
+  build cache, which `docker builder prune` never reaches. The picker lists
+  it too, and deletes picked entries with `buildctl prune` inside that
+  container. The container and its volume stay. `--yes` leaves it out, so
+  that `--yes` stays the same as the two Docker commands above.
 - With no terminal attached, `--yes` is the consent: `clean --yes` deletes
-  every item, and a run without `--yes` only lists them. `--trash` never
+  every other item, and a run without `--yes` only lists them. `--trash` never
   prunes, so a script written for ADR 0002's promise keeps it.
-- Only `docker builder prune` with a filter naming the picked IDs, then
+- Only `docker builder prune` (or `buildctl prune` in a separate builder)
+  with a filter naming the picked IDs, then
   `docker image rm` with the picked IDs and no `--force`, run. Both remove
   things a rebuild makes again. The list is read again right before, so an
   image that got a tag or a container since is left alone. Never containers

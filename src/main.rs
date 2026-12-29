@@ -12,7 +12,7 @@ use disk_cleanup::{
     PERMISSION_NOTICE, Picker, RunningProcesses, ScanRecord, ScanRecords, ScanReport,
     SinceLastScan, StopOnCtrlC, SystemTrash, TerminalProgress, Untrashable, Which, add_exclude,
     app_cache_root, app_caches_in, default_config_path, default_history_path, default_scans_path,
-    find_app_caches, find_tool_caches, find_unopened_downloads, find_untrashable,
+    docker_yes_items, find_app_caches, find_tool_caches, find_unopened_downloads, find_untrashable,
     free_after_trash_line, free_space_line, grower_lines, hidden_note, hide_small_app_caches,
     home_trash_items, known_tool_caches, list_docker_items, list_local_snapshots, notice_marker,
     notice_once, offer_access, open_full_disk_access, plan, prune_docker, reads_protected,
@@ -59,7 +59,7 @@ enum Command {
         /// Skip the picker and prune Docker: delete all of its unused build
         /// cache and dangling images (never containers, tagged images, or
         /// volumes). Unlike trashing, this is for good. Use the picker to
-        /// choose which ones. Add --trash to trash candidates too.
+        /// choose which ones, or to delete a separate builder's cache. Add --trash to trash candidates too.
         #[arg(long)]
         yes: bool,
     },
@@ -348,17 +348,18 @@ fn pick_and_trash(setup: &Setup, picker: Picker) -> Result<ExitCode, String> {
 }
 
 /// Outside the picker: with `prune` (`--yes`), deletes all of Docker's
-/// `items`; without it, lists them and changes nothing. `None` is Docker not
-/// running.
+/// `items` but the ones in separate builders; without it, or with nothing to
+/// delete, lists them and changes nothing. `None` is Docker not running.
 fn prune_or_list(setup: &Setup, items: Option<&[DockerItem]>, prune: bool) -> ExitCode {
-    match items {
-        Some(items) if prune && !items.is_empty() => prune_and_report(setup, items),
-        Some(items) => {
-            print!("{}", render_would_prune(items));
-            ExitCode::SUCCESS
-        }
-        None => ExitCode::SUCCESS,
+    let Some(items) = items else {
+        return ExitCode::SUCCESS;
+    };
+    let yes_items = docker_yes_items(items);
+    if prune && !yes_items.is_empty() {
+        return prune_and_report(setup, &yes_items);
     }
+    print!("{}", render_would_prune(items));
+    ExitCode::SUCCESS
 }
 
 /// Deletes these Docker items, records the prune in the
