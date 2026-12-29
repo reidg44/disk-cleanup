@@ -1,0 +1,63 @@
+#!/bin/sh
+# Fake `docker` that tests/common puts first on PATH, so no test reads or
+# prunes the real Docker. Each call's arguments go to $FAKE_DOCKER_LOG, if
+# set. Only these commands work:
+# - `system df -v --format {{json .}}` prints the file $FAKE_DOCKER_DF names.
+#   With it unset, the daemon is "down": it fails as Docker does.
+# - `builder prune --all --force --filter id~=^(ID|ID)$` and `image rm
+#   sha256:ID...` print nothing. What `df` says afterwards is the file
+#   $FAKE_DOCKER_DF.builder or $FAKE_DOCKER_DF.image, if there is one.
+# - `ps` for the builders' containers prints `buildx_buildkit_ci0` if there
+#   is a file $FAKE_DOCKER_DF.du, which `buildctl du` in it prints.
+# - `buildctl prune` in it, filtered to IDs, empties that file.
+# A delete fails when $FAKE_DOCKER_PRUNE_FAILS is its first word (`builder`
+# or `image`). Anything else (`system prune`, a prune with no IDs, `image rm
+# --force`, volumes, other commands) is refused.
+if [ -n "$FAKE_DOCKER_LOG" ]; then
+    echo "$*" >> "$FAKE_DOCKER_LOG"
+fi
+if [ "$*" = 'system df -v --format {{json .}}' ]; then
+    if [ -z "$FAKE_DOCKER_DF" ]; then
+        echo "Cannot connect to the Docker daemon. Is the docker daemon running?" >&2
+        exit 1
+    fi
+    cat "$FAKE_DOCKER_DF"
+    exit 0
+fi
+du="$FAKE_DOCKER_DF.du"
+if [ "$*" = 'ps --filter name=^/?buildx_buildkit_ --format {{.Names}}' ]; then
+    if [ -f "$du" ]; then echo buildx_buildkit_ci0; fi
+    exit 0
+fi
+if [ "$*" = 'exec buildx_buildkit_ci0 buildctl du --format {{json .}}' ]; then
+    cat "$du"
+    exit 0
+fi
+case "$*" in
+    'exec buildx_buildkit_ci0 buildctl prune --all --filter id~=^('?*')$')
+        echo null > "$du"
+        exit 0
+        ;;
+esac
+allowed=no
+case "$*" in
+    'builder prune --all --force --filter id~=^('?*')$') [ $# -eq 6 ] && allowed=yes ;;
+    'image rm sha256:'*)
+        allowed=yes
+        for arg in "$@"; do
+            case "$arg" in -*) allowed=no ;; esac
+        done
+        ;;
+esac
+if [ $allowed = yes ]; then
+    if [ "$FAKE_DOCKER_PRUNE_FAILS" = "$1" ]; then
+        echo "$1 delete failed on purpose" >&2
+        exit 1
+    fi
+    if [ -f "$FAKE_DOCKER_DF.$1" ]; then
+        cp "$FAKE_DOCKER_DF.$1" "$FAKE_DOCKER_DF"
+    fi
+    exit 0
+fi
+echo "fake docker: refused: $*" >&2
+exit 1

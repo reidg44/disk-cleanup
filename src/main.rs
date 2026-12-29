@@ -8,15 +8,16 @@ use std::time::{Duration, SystemTime};
 
 use clap::{Args, Parser, Subcommand};
 use disk_cleanup::{
-    Candidate, Config, Excludes, History, HistoryEntry, IfMissing, Os, PERMISSION_NOTICE, Picker,
-    RunningProcesses, ScanRecord, ScanRecords, ScanReport, SinceLastScan, StopOnCtrlC, SystemTrash,
-    TerminalProgress, Untrashable, Which, add_exclude, app_cache_root, app_caches_in,
-    default_config_path, default_history_path, default_scans_path, find_app_caches,
-    find_tool_caches, find_unopened_downloads, find_untrashable, free_after_trash_line,
-    free_space_line, grower_lines, hidden_note, hide_small_app_caches, home_trash_items,
-    known_tool_caches, list_local_snapshots, notice_marker, notice_once, offer_access,
-    open_full_disk_access, plan, reads_protected, render_denied, render_dry_run, render_human,
-    render_json, render_outcome, render_restore, render_untrashable, restorable, restore, scan_all,
+    Candidate, Config, DockerItem, Excludes, History, HistoryEntry, IfMissing, Os,
+    PERMISSION_NOTICE, Picker, RunningProcesses, ScanRecord, ScanRecords, ScanReport,
+    SinceLastScan, StopOnCtrlC, SystemTrash, TerminalProgress, Untrashable, Which, add_exclude,
+    app_cache_root, app_caches_in, default_config_path, default_history_path, default_scans_path,
+    docker_yes_items, find_app_caches, find_tool_caches, find_unopened_downloads, find_untrashable,
+    free_after_trash_line, free_space_line, grower_lines, hidden_note, hide_small_app_caches,
+    home_trash_items, known_tool_caches, list_docker_items, list_local_snapshots, notice_marker,
+    notice_once, offer_access, open_full_disk_access, plan, prune_docker, reads_protected,
+    render_denied, render_dry_run, render_human, render_json, render_outcome, render_pruned,
+    render_restore, render_untrashable, render_would_prune, restorable, restore, scan_all,
     since_last_scan_line, trash_candidates, unreadable_note, with_progress,
 };
 
@@ -55,6 +56,12 @@ enum Command {
         /// Don't open the picker; only list what --trash would move.
         #[arg(long)]
         no_picker: bool,
+        /// Skip the picker and prune Docker: delete all of its unused build
+        /// cache and dangling images (never containers, tagged images, or
+        /// volumes). Unlike trashing, this is for good. Use the picker to
+        /// choose which ones, or to delete a separate builder's cache. Add --trash to trash candidates too.
+        #[arg(long)]
+        yes: bool,
     },
     /// Put candidates a `clean` moved to the Trash back where they were.
     /// With no paths, puts back everything the last `clean` trashed. Never
@@ -149,17 +156,19 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             roots,
             trash,
             no_picker,
+            yes,
         } => {
             // ADR 0001: the picker's confirm is consent; without a terminal
-            // there is no picker, so only --trash trashes.
+            // there is no picker, so only --trash trashes, and only --yes
+            // prunes Docker (ADR 0004).
             let mode = if trash {
                 Mode::Trash
-            } else if !no_picker && interactive() {
+            } else if !no_picker && !yes && interactive() {
                 Mode::Picker
             } else {
                 Mode::DryRun
             };
-            run_clean(&setup, &roots, mode)
+            run_clean(&setup, &roots, mode, yes)
         }
         Command::Restore {
             paths,
@@ -230,7 +239,7 @@ fn pick_and_restore(
         println!("Nothing was restored.");
         return Ok(ExitCode::SUCCESS);
     };
-    let paths = chosen.into_iter().map(|c| c.path).collect();
+    let paths = chosen.candidates.into_iter().map(|c| c.path).collect();
     let outcome = restore(entries, &Which::Paths(paths), trash_items, false);
     print!("{}", render_restore(&outcome, false));
     Ok(if outcome.had_errors() {
@@ -257,8 +266,9 @@ enum Mode {
     DryRun,
 }
 
-/// `clean` in the given mode.
-fn run_clean(setup: &Setup, roots: &RootArgs, mode: Mode) -> Result<ExitCode, String> {
+/// `clean` in the given mode. Outside the picker, `prune` (`--yes`) prunes
+/// Docker; without it, the run only lists what a prune would delete.
+fn run_clean(setup: &Setup, roots: &RootArgs, mode: Mode, prune: bool) -> Result<ExitCode, String> {
     let scan_roots = scan_roots(setup, roots)?;
     let mut report = scan(setup, &scan_roots, true);
     // Recorded before anything is trashed; `clean` shows no comparison.
@@ -277,17 +287,29 @@ fn run_clean(setup: &Setup, roots: &RootArgs, mode: Mode) -> Result<ExitCode, St
     let hidden = hidden_note(&report);
     let days = setup.config.dormant_days;
     let plan = plan(report, &setup.excludes, days_ago(days));
+    // `docker system df` only reads.
+    let docker = list_docker_items();
+    if let Err(why) = docker {
+        eprintln!("{}", why.note());
+    }
     let exit = match mode {
         Mode::Picker => {
             print_note(hidden.as_deref());
-            pick_and_trash(setup, Picker::new(plan).with_home(setup.home.clone()))?
+            let picker = Picker::new(plan)
+                .with_home(setup.home.clone())
+                .with_docker(docker);
+            pick_and_trash(setup, picker)?
         }
-        Mode::Trash => trash_and_report(setup, plan.to_trash),
+        Mode::Trash => {
+            let trashed = trash_and_report(setup, plan.to_trash);
+            first_failure(trashed, prune_or_list(setup, docker.as_deref().ok(), prune))
+        }
         Mode::DryRun => {
             print!("{}", render_dry_run(&plan, days, &setup.home));
             print_note(hidden.as_deref());
+            let pruned = prune_or_list(setup, docker.as_deref().ok(), prune);
             print_free_space(&setup.home);
-            ExitCode::SUCCESS
+            pruned
         }
     };
     if let Some(note) = unreadable_note(unreadable) {
@@ -308,12 +330,66 @@ fn pick_and_trash(setup: &Setup, picker: Picker) -> Result<ExitCode, String> {
     let exclude =
         |path: &Path| add_exclude(&setup.config_file, &setup.home, path).map_err(|e| e.to_string());
     let chosen = disk_cleanup::tui::run(picker, &exclude).map_err(|e| e.to_string())?;
-    if let Some(candidates) = chosen {
-        Ok(trash_and_report(setup, candidates))
-    } else {
+    let Some(choice) = chosen else {
         println!("Nothing was trashed.");
-        Ok(ExitCode::SUCCESS)
+        return Ok(ExitCode::SUCCESS);
+    };
+    let trashed = if choice.candidates.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        trash_and_report(setup, choice.candidates)
+    };
+    let pruned = if choice.docker_items.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        prune_and_report(setup, &choice.docker_items)
+    };
+    Ok(first_failure(trashed, pruned))
+}
+
+/// Outside the picker: with `prune` (`--yes`), deletes all of Docker's
+/// `items` but the ones in separate builders; without it, or with nothing to
+/// delete, lists them and changes nothing. `None` is Docker not running.
+fn prune_or_list(setup: &Setup, items: Option<&[DockerItem]>, prune: bool) -> ExitCode {
+    let Some(items) = items else {
+        return ExitCode::SUCCESS;
+    };
+    let yes_items = docker_yes_items(items);
+    if prune && !yes_items.is_empty() {
+        return prune_and_report(setup, &yes_items);
     }
+    print!("{}", render_would_prune(items));
+    ExitCode::SUCCESS
+}
+
+/// Deletes these Docker items, records the prune in the
+/// history, and prints what it freed. The one thing the tool frees for good
+/// (ADR 0004), and only after explicit consent: the picker's confirm or
+/// `--yes`. When a prune fails partway, what it freed first still counts.
+fn prune_and_report(setup: &Setup, items: &[DockerItem]) -> ExitCode {
+    let pruned = prune_docker(items);
+    let mut exit = ExitCode::SUCCESS;
+    if pruned.failed.is_none() || pruned.freed > 0 {
+        print!("{}", render_pruned(&pruned));
+        let history = history(setup);
+        if let Err(e) = history.record_docker_prune(pruned.freed, SystemTime::now()) {
+            eprintln!(
+                "disk-cleanup: couldn't record the prune in {}: {e}",
+                history.file().display()
+            );
+            exit = ExitCode::FAILURE;
+        }
+    }
+    if let Some(why) = pruned.failed {
+        eprintln!("disk-cleanup: couldn't prune Docker: {why}");
+        exit = ExitCode::FAILURE;
+    }
+    exit
+}
+
+/// `a` if it failed, otherwise `b`: the first failure of two steps.
+fn first_failure(a: ExitCode, b: ExitCode) -> ExitCode {
+    if a == ExitCode::SUCCESS { b } else { a }
 }
 
 /// Moves `candidates` to the Trash, records them in the history, and prints

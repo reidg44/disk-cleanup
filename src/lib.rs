@@ -6,6 +6,7 @@
 
 mod app_cache;
 mod config;
+mod docker;
 mod dormant;
 mod exclude;
 mod history;
@@ -35,6 +36,10 @@ pub use app_cache::{
 };
 pub use config::{
     Config, ConfigError, IfMissing, add_exclude, default_path as default_config_path,
+};
+pub use docker::{
+    DockerItem, DockerItemKind, NoDockerList, Pruned, list_items as list_docker_items,
+    prune as prune_docker, render_pruned, render_would_prune, yes_items as docker_yes_items,
 };
 pub use exclude::Excludes;
 pub use history::{History, HistoryEntry, default_path as default_history_path};

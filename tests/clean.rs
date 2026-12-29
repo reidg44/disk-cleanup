@@ -511,8 +511,9 @@ fn picker_yes_trashes_the_ticked_candidates_like_trash_does() {
     let trash = FakeTrash::new(home.join("fake-trash"));
     let history = History::new(home.join("state/history.jsonl"));
 
+    assert_eq!(picked.docker_items, []);
     let text = render_outcome(&trash_candidates(
-        picked,
+        picked.candidates,
         &trash,
         &history,
         &NoOwnerRunning,

@@ -56,7 +56,9 @@ row can't be ticked), driven by
   (`CacheLocation`, `find_caches`); `src/app_cache.rs` lists app caches, one
   per folder in the OS cache location, and hides ones under `app_cache_min`; `src/owner.rs` decides whether
   a cache is in use: its owner is running (`ps`, plus `lsappinfo` on macOS for app names and
-  bundle ids) or another process has a file in it open (`lsof`); `OwnerCheck`, faked in tests; `src/trash.rs` is
+  bundle ids) or another process has a file in it open (`lsof`); `OwnerCheck`, faked in tests; `src/docker.rs` lists Docker items (build
+  cache entries, dangling images; `docker system df -v`) and deletes the picked ones
+  (the picker's `Group::DockerPrune`; ADR 0004); `src/trash.rs` is
   the only code that moves anything
   (ADR 0003); `src/interrupt.rs` turns Ctrl-C while trashing into a stop
   flag (`StopOnCtrlC`) that `trash_candidates` checks before each candidate;
@@ -82,7 +84,12 @@ row can't be ticked), driven by
 ## Gotchas
 
 - The tool only ever moves files to the Trash, and back out of it with
-  `restore`. Never hard-delete, under any flag (ADR 0002).
+  `restore`. Never hard-delete, under any flag (ADR 0002). The one
+  exception is Docker prune (`src/docker.rs`, ADR 0004): only
+  `docker builder prune` (`buildctl prune` inside a separate builder's
+  container) filtered to the picked IDs, then `docker image rm` of the picked IDs (never `docker system prune`, tagged images, containers,
+  or volumes), and only
+  after the picker's confirm or `clean --yes`.
 - Nothing is trashed without explicit consent: confirming a selection in the
   picker, or `--trash` on a non-interactive run. Everything else is a dry run
   (ADR 0001).
@@ -109,8 +116,9 @@ row can't be ticked), driven by
 - A denied folder is `EPERM` only (`scan::is_os_refusal`). `chmod 000`
   gives `EACCES`, so CLI tests fake macOS privacy protection with
   `tests/common::run_denying` (`sandbox-exec`).
-- `tests/common::run` puts `tests/fakes` first on `PATH` (a fake `tmutil`),
-  so no CLI test reads the real snapshots. A new external command the scan
+- `tests/common::run` puts `tests/fakes` first on `PATH` (fake `tmutil` and
+  `docker`; the fake Docker's daemon is down unless `FAKE_DOCKER_DF` is
+  set), so no CLI test reads the real snapshots or prunes the real Docker. A new external command the scan
   runs needs a fake there too.
 - Never assume an owner isn't running in a CLI test: `cargo` runs the tests
   and this machine runs `npm` and `bun` all day. CLI tests use config-added

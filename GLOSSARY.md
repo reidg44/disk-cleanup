@@ -81,6 +81,22 @@ reclaim it (through Docker, or `tmutil`), and gives Docker's image its
 disk size, not a reclaimable size. Listed under `untrashable` in JSON.
 _Avoid_: system data, hidden space, other clutter
 
+**Docker prune**:
+Deleting Docker items to free space inside Docker's disk image: the one thing
+the tool deletes for good (ADR 0004). `clean`'s picker lists them as its last
+group, and only the ticked ones go. With no terminal, only `clean --yes` runs
+it, on all of them but a separate builder's build cache.
+_Avoid_: Docker cleanup, Docker candidate
+
+**Docker item**:
+One thing a Docker prune can delete: one build step's cache, in Docker's own
+builder or a separate one (a `docker buildx create` container), or one
+dangling image (no tag, no container). Never a container, network, tagged image, or
+volume. It isn't a candidate: it is never pre-ticked, can't be excluded, and
+`restore` can't undo it. Docker keeps a step while a step built on it is
+there, so their ticks go together.
+_Avoid_: Docker candidate, layer
+
 ## Workflow
 
 **Scan**:
@@ -128,13 +144,13 @@ _Avoid_: selector, menu
 
 **Trash**:
 Moving clutter to the operating system's Trash, where the user can still restore
-it. The only way the tool removes anything. Space comes back only when the user
-empties the Trash.
+it. The only way the tool removes clutter (a Docker prune isn't clutter). Space
+comes back only when the user empties the Trash.
 _Avoid_: delete, remove, clean
 
 **History**:
 The running record of every candidate the tool has trashed, when, and where
-it landed in the Trash.
+it landed in the Trash, plus each Docker prune and what it freed.
 _Avoid_: log, audit trail, journal
 
 **Restore**:

@@ -1,5 +1,7 @@
 //! History: one JSON line per trashed candidate, in
-//! `~/.local/state/disk-cleanup/history.jsonl` (or under `$XDG_STATE_HOME`).
+//! `~/.local/state/disk-cleanup/history.jsonl` (or under `$XDG_STATE_HOME`),
+//! plus one per Docker prune. A prune line has no path or clutter kind, so
+//! [`History::entries`] skips it and `restore` never offers it.
 
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
@@ -33,6 +35,13 @@ struct Entry<'a> {
     time: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     trashed_to: Option<&'a Path>,
+}
+
+#[derive(Serialize)]
+struct PruneEntry {
+    docker_prune: bool,
+    freed: u64,
+    time: String,
 }
 
 /// One history line read back: a candidate that was trashed.
@@ -79,9 +88,6 @@ impl History {
         time: SystemTime,
         trashed_to: Option<&Path>,
     ) -> io::Result<()> {
-        if let Some(dir) = self.file.parent() {
-            fs::create_dir_all(dir)?;
-        }
         let entry = Entry {
             path: &candidate.path,
             clutter_kind: candidate.clutter_kind,
@@ -89,7 +95,32 @@ impl History {
             time: humantime::format_rfc3339_seconds(time).to_string(),
             trashed_to,
         };
-        let mut line = serde_json::to_string(&entry).map_err(io::Error::other)?;
+        self.append(&entry)
+    }
+
+    /// Appends one line saying a Docker prune ran at `time` and freed
+    /// `freed` bytes. Nothing can put it back, so [`History::entries`]
+    /// leaves it out.
+    ///
+    /// # Errors
+    ///
+    /// When the folder or file can't be created or written.
+    pub fn record_docker_prune(&self, freed: u64, time: SystemTime) -> io::Result<()> {
+        let entry = PruneEntry {
+            docker_prune: true,
+            freed,
+            time: humantime::format_rfc3339_seconds(time).to_string(),
+        };
+        self.append(&entry)
+    }
+
+    /// Appends `entry` as one JSON line, creating the file and its folders
+    /// if needed.
+    fn append(&self, entry: &impl Serialize) -> io::Result<()> {
+        if let Some(dir) = self.file.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let mut line = serde_json::to_string(entry).map_err(io::Error::other)?;
         line.push('\n');
         OpenOptions::new()
             .create(true)
@@ -184,5 +215,19 @@ mod tests {
         assert_eq!(entries[0].trashed_to, None);
         assert_eq!(entries[1].path, PathBuf::from("/b"));
         assert_eq!(entries[1].trashed_to, Some(PathBuf::from("/T/b")));
+    }
+
+    #[test]
+    fn a_docker_prune_line_is_recorded_but_never_read_back_as_an_entry() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let history = History::new(dir.path().join("state/history.jsonl"));
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_000_000);
+        history.record_docker_prune(1_500, time).unwrap();
+        let text = fs::read_to_string(history.file()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(value["docker_prune"], true);
+        assert_eq!(value["freed"], 1_500);
+        assert_eq!(value["time"], "2025-12-06T05:46:40Z");
+        assert_eq!(history.entries().unwrap(), Vec::new());
     }
 }

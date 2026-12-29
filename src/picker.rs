@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use ratatui::layout::{Position, Rect};
 
+use crate::docker::{DockerItem, DockerItemKind, NoDockerList};
 use crate::plan::TrashPlan;
 use crate::restore::{Restorability, Restorable};
 use crate::scan::{Candidate, ClutterKind};
@@ -34,6 +35,8 @@ pub struct Row {
     pub group: Group,
     /// Why it can't be ticked, or `None` when it can.
     pub lock: Option<Lock>,
+    /// The Docker item this row stands for, in [`Group::DockerPrune`] only.
+    pub docker: Option<DockerItem>,
 }
 
 /// What the picker is for: choosing what to trash (`clean`) or what to put
@@ -54,6 +57,9 @@ pub enum Group {
     Kind(ClutterKind),
     /// `restore`: one `clean` run, counted from the newest (0).
     Run(usize),
+    /// `clean`: Docker's build cache and dangling images, listed last. They
+    /// aren't candidates: confirming them deletes them for good (ADR 0004).
+    DockerPrune,
 }
 
 impl From<ClutterKind> for Group {
@@ -137,6 +143,9 @@ pub struct Picker {
     anchor: Option<usize>,
     /// The home folder, shown as `~` at the start of paths.
     home: Option<PathBuf>,
+    /// Why the Docker group has no rows, shown in its header, so that it
+    /// never just goes missing. `None` when it has rows, and for `restore`.
+    docker_note: Option<&'static str>,
 }
 
 /// A key the full-screen picker reacts to. The terminal layer turns its own
@@ -217,6 +226,26 @@ pub const IN_USE_MESSAGE: &str = "In use (its owner is running), so it can't be 
 /// The message when Space lands on the treemap's `N more` block.
 pub const MORE_MESSAGE: &str = "Small candidates share this block: tick them in the list.";
 
+/// The Docker items' group name, in its header and the confirm dialog.
+pub const DOCKER_PRUNE_LABEL: &str = "Docker prune";
+
+/// The Docker items' group title.
+pub const DOCKER_PRUNE_TITLE: &str = "Docker prune, frees space for good";
+
+/// The Docker header's note when Docker has nothing to prune.
+pub const DOCKER_EMPTY_NOTE: &str = "no build cache or dangling images";
+
+/// Why a Docker item is never pre-ticked, for its Details box.
+pub const DOCKER_PRUNE_REASON: &str = "Never pre-ticked: a prune can't be undone, even by restore.";
+
+/// The Details box's reason for build cache that an image shares.
+pub const DOCKER_SHARED_REASON: &str =
+    "Never pre-ticked. An image shares it, so it frees nothing while that image stays.";
+
+/// The Details box's reason for a dangling image.
+pub const DOCKER_IMAGE_REASON: &str =
+    "Never pre-ticked. Build cache can share its data: prune that too to free it all.";
+
 /// The message when Enter is pressed with nothing ticked.
 pub const NOTHING_TICKED_MESSAGE: &str = "Nothing ticked";
 
@@ -236,6 +265,7 @@ impl Picker {
             .map(|(candidate, ticked, pre_tickable)| Row {
                 group: Group::Kind(candidate.clutter_kind),
                 lock: candidate.in_use.then_some(IN_USE),
+                docker: None,
                 candidate,
                 ticked,
                 pre_tickable,
@@ -300,6 +330,7 @@ impl Picker {
                     pre_tickable,
                     group: Group::Run(run),
                     lock,
+                    docker: None,
                 }
             })
             .collect();
@@ -310,6 +341,67 @@ impl Picker {
             run_titles: times.iter().map(|t| run_title(t)).collect(),
             ..Self::default()
         }
+    }
+
+    /// Adds a row for each Docker item, in [`Group::DockerPrune`]. A row
+    /// holds a stand-in [`Candidate`], named after the item, so it draws and
+    /// filters like the others; its group is what keeps it out of
+    /// [`Picker::ticked`], the treemap, and the exclude prompt.
+    ///
+    /// They start unticked and `a` never ticks them (`never_pre_ticked`).
+    /// [`Picker::ticked_docker_items`] says which ones are ticked.
+    #[must_use]
+    pub fn with_docker_items(mut self, items: Vec<DockerItem>) -> Self {
+        self.rows.extend(items.into_iter().map(|item| Row {
+            candidate: Candidate {
+                // Only fills the field: the group is what marks the row.
+                clutter_kind: ClutterKind::ToolCache,
+                path: PathBuf::from(&item.name),
+                reclaimable_size: item.reclaimable_size,
+                owners: Vec::new(),
+                in_use: false,
+                never_pre_ticked: Some(match item.kind {
+                    DockerItemKind::BuildCache { shared: true, .. } => DOCKER_SHARED_REASON,
+                    DockerItemKind::BuildCache { .. } => DOCKER_PRUNE_REASON,
+                    DockerItemKind::DanglingImage => DOCKER_IMAGE_REASON,
+                }),
+            },
+            ticked: false,
+            pre_tickable: false,
+            group: Group::DockerPrune,
+            lock: None,
+            docker: Some(item),
+        }));
+        sort_rows(&mut self.rows);
+        self
+    }
+
+    /// Adds what Docker answered: a row for each item, or a Docker header
+    /// that says why there are none.
+    #[must_use]
+    pub fn with_docker(mut self, docker: Result<Vec<DockerItem>, NoDockerList>) -> Self {
+        match docker {
+            Ok(items) if items.is_empty() => self.docker_note = Some(DOCKER_EMPTY_NOTE),
+            Ok(items) => return self.with_docker_items(items),
+            Err(why) => self.docker_note = Some(why.short()),
+        }
+        self
+    }
+
+    /// Why the Docker group has no rows, if it is shown without any.
+    #[must_use]
+    pub fn docker_note(&self) -> Option<&'static str> {
+        self.docker_note
+    }
+
+    /// The ticked Docker items, in display order.
+    #[must_use]
+    pub fn ticked_docker_items(&self) -> Vec<DockerItem> {
+        self.rows
+            .iter()
+            .filter(|r| r.ticked)
+            .filter_map(|r| r.docker.clone())
+            .collect()
     }
 
     /// What the picker is for.
@@ -325,6 +417,7 @@ impl Picker {
         match group {
             Group::Kind(kind) => kind.group_title().to_owned(),
             Group::Run(i) => self.run_titles.get(i).cloned().unwrap_or_default(),
+            Group::DockerPrune => DOCKER_PRUNE_TITLE.to_owned(),
         }
     }
 
@@ -375,7 +468,7 @@ impl Picker {
 
     /// Enter: the confirm step, or a message when nothing is ticked.
     fn enter(&mut self) -> Action {
-        if self.ticked_count() > 0 {
+        if self.ticked_count() > 0 || !self.ticked_docker_items().is_empty() {
             return Action::Confirm;
         }
         self.message = Some(NOTHING_TICKED_MESSAGE.to_owned());
@@ -526,7 +619,12 @@ impl Picker {
     /// shows, largest first, then by path.
     #[must_use]
     pub fn treemap_order(&self) -> Vec<usize> {
-        let mut order = self.filtered();
+        // Docker items aren't candidates, so they get no block.
+        let mut order: Vec<usize> = self
+            .filtered()
+            .into_iter()
+            .filter(|&i| self.rows[i].group != Group::DockerPrune)
+            .collect();
         order.sort_by(|&a, &b| {
             let (a, b) = (&self.rows[a].candidate, &self.rows[b].candidate);
             b.reclaimable_size
@@ -632,10 +730,46 @@ impl Picker {
 
     /// Ticks row `i` (index in [`Picker::rows`]) unless it is locked.
     fn tick_row(&mut self, i: usize) {
-        let row = &mut self.rows[i];
+        let row = &self.rows[i];
         if row.lock.is_none() {
-            row.ticked = true;
+            self.set_tick(i, true);
         }
+    }
+
+    /// Ticks or unticks row `i`, and with it the Docker items that must go
+    /// or stay along with it. Docker keeps a build step for as long as a
+    /// step built on it is there, so ticking one ticks every step built on
+    /// it, and unticking one unticks every step it builds on. That way the
+    /// ticks always show exactly what a prune deletes.
+    fn set_tick(&mut self, i: usize, ticked: bool) {
+        self.rows[i].ticked = ticked;
+        let mut changed = vec![i];
+        while let Some(i) = changed.pop() {
+            let Some(item) = self.rows[i].docker.clone() else {
+                continue;
+            };
+            for (j, row) in self.rows.iter_mut().enumerate() {
+                let linked = row.docker.as_ref().is_some_and(|other| {
+                    if ticked {
+                        other.builds_on(&item)
+                    } else {
+                        item.builds_on(other)
+                    }
+                });
+                if linked && row.ticked != ticked {
+                    row.ticked = ticked;
+                    changed.push(j);
+                }
+            }
+        }
+    }
+
+    /// How many Docker items are ticked, on show or not.
+    fn docker_ticks(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| r.docker.is_some() && r.ticked)
+            .count()
     }
 
     /// The group of the entry under the cursor.
@@ -653,8 +787,19 @@ impl Picker {
         match self.visible().get(self.cursor).copied() {
             None => {}
             Some(Entry::Row(i)) => {
+                let before = self.docker_ticks();
                 if let Err(Refusal::Locked(lock)) = self.toggle(i + 1) {
                     self.message = Some(lock.message.to_owned());
+                }
+                // One tick is the row itself; the rest came along with it.
+                let others = self.docker_ticks().abs_diff(before).saturating_sub(1);
+                if others > 0 {
+                    let steps = crate::report::plural(others, "step", "steps");
+                    self.message = Some(if self.rows[i].ticked {
+                        format!("Also ticked {steps} built on it: Docker deletes them together.")
+                    } else {
+                        format!("Also unticked {steps} it builds on: Docker keeps those too.")
+                    });
                 }
             }
             Some(Entry::Header(group)) => {
@@ -675,7 +820,7 @@ impl Picker {
                 }
                 let tick = !members.iter().all(|&i| self.rows[i].ticked);
                 for i in members {
-                    self.rows[i].ticked = tick;
+                    self.set_tick(i, tick);
                 }
             }
         }
@@ -704,6 +849,8 @@ impl Picker {
 
     /// The full-screen picker's list: each group with a row the filter
     /// shows gets a header, followed by those rows unless it is collapsed.
+    /// Without a filter, a Docker group with no rows still gets its header,
+    /// last (see [`Picker::docker_note`]).
     #[must_use]
     pub fn visible(&self) -> Vec<Entry> {
         let mut entries = Vec::new();
@@ -717,6 +864,9 @@ impl Picker {
             if !self.collapsed.contains(&this) {
                 entries.push(Entry::Row(i));
             }
+        }
+        if self.docker_note.is_some() && self.filter.is_empty() {
+            entries.push(Entry::Header(Group::DockerPrune));
         }
         entries
     }
@@ -822,20 +972,18 @@ impl Picker {
     /// When there is no such row, or the row is locked (in use, say) and
     /// can't be ticked.
     pub fn toggle(&mut self, number: usize) -> Result<(), Refusal> {
-        let row = number
-            .checked_sub(1)
-            .and_then(|i| self.rows.get_mut(i))
-            .ok_or(Refusal::NoSuchRow)?;
+        let i = number.checked_sub(1).ok_or(Refusal::NoSuchRow)?;
+        let row = self.rows.get(i).ok_or(Refusal::NoSuchRow)?;
         if let Some(lock) = row.lock {
             return Err(Refusal::Locked(lock));
         }
-        row.ticked = !row.ticked;
+        self.set_tick(i, !row.ticked);
         Ok(())
     }
 
     /// Ticks every build artifact and tool cache that isn't in use, or
-    /// unticks every row. App caches, large files, and Xcode's `DerivedData`
-    /// keep their ticks: they are ticked only by hand. For `restore`, ticks
+    /// unticks every row. App caches, large files, Xcode's `DerivedData`,
+    /// and Docker items keep their ticks: they are ticked only by hand. For `restore`, ticks
     /// every row that can go back.
     pub fn set_all(&mut self, ticked: bool) {
         let restoring = self.purpose == Purpose::Restore;
@@ -847,30 +995,35 @@ impl Picker {
         }
     }
 
-    /// The ticked candidates, in display order.
+    /// The ticked candidates, in display order. Docker items aren't
+    /// candidates (see [`Picker::ticked_docker_items`]).
     #[must_use]
     pub fn ticked(&self) -> Vec<Candidate> {
-        self.rows
-            .iter()
-            .filter(|r| r.ticked)
+        self.ticked_candidate_rows()
             .map(|r| r.candidate.clone())
             .collect()
     }
 
-    /// How many rows are ticked.
+    /// How many candidates are ticked (not counting Docker items).
     #[must_use]
     pub fn ticked_count(&self) -> usize {
-        self.rows.iter().filter(|r| r.ticked).count()
+        self.ticked_candidate_rows().count()
     }
 
-    /// Sum of the reclaimable sizes of the ticked candidates.
+    /// Sum of the reclaimable sizes of the ticked candidates (not counting
+    /// Docker items).
     #[must_use]
     pub fn ticked_reclaimable_size(&self) -> u64 {
-        self.rows
-            .iter()
-            .filter(|r| r.ticked)
+        self.ticked_candidate_rows()
             .map(|r| r.candidate.reclaimable_size)
             .sum()
+    }
+
+    /// The ticked rows that are candidates: all but the Docker items.
+    fn ticked_candidate_rows(&self) -> impl Iterator<Item = &Row> {
+        self.rows
+            .iter()
+            .filter(|r| r.ticked && r.group != Group::DockerPrune)
     }
 }
 
@@ -1927,5 +2080,156 @@ mod tests {
         picker.click_treemap(x, y, false);
         assert_eq!(picker.ticked_count(), 3);
         assert_eq!(picker.cursor(), 0);
+    }
+
+    /// [`mixed`] with the sample Docker items.
+    fn with_docker() -> Picker {
+        mixed().with_docker_items(crate::docker::sample_items())
+    }
+
+    /// Moves the cursor to the row named `name` and presses Space.
+    fn space_on(picker: &mut Picker, name: &str) {
+        picker.cursor = picker
+            .visible()
+            .iter()
+            .position(|e| {
+                matches!(e, Entry::Row(i) if picker.rows()[*i].candidate.path == Path::new(name))
+            })
+            .unwrap();
+        picker.handle(Key::Space);
+    }
+
+    fn ticked_ids(picker: &Picker) -> Vec<String> {
+        picker
+            .ticked_docker_items()
+            .into_iter()
+            .map(|i| i.id)
+            .collect()
+    }
+
+    #[test]
+    fn docker_items_come_last_largest_first_unticked_and_a_never_ticks_them() {
+        let mut picker = with_docker();
+        let names: Vec<_> = picker
+            .rows()
+            .iter()
+            .rev()
+            .take(4)
+            .rev()
+            .map(|r| (r.group, r.candidate.path.to_str().unwrap()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (Group::DockerPrune, "RUN npm ci"),
+                (Group::DockerPrune, "untagged image 0123456789ab"),
+                (Group::DockerPrune, "[4/5] COPY . /app"),
+                (Group::DockerPrune, "base image layer base"),
+            ]
+        );
+        assert_eq!(picker.group_stats(Group::DockerPrune).ticked, 0);
+        picker.handle(Key::Char('a'));
+        assert_eq!(picker.ticked_docker_items(), []);
+        assert_eq!(picker.group_title(Group::DockerPrune), DOCKER_PRUNE_TITLE);
+    }
+
+    #[test]
+    fn one_docker_item_can_be_ticked_and_it_is_not_a_candidate() {
+        let mut picker = with_docker();
+        let before = (picker.ticked(), picker.ticked_reclaimable_size());
+        space_on(&mut picker, "untagged image 0123456789ab");
+        assert_eq!(ticked_ids(&picker), ["sha256:0123456789ab"]);
+        assert_eq!(picker.message(), None);
+        assert_eq!((picker.ticked(), picker.ticked_reclaimable_size()), before);
+    }
+
+    #[test]
+    fn ticking_a_build_step_ticks_the_steps_built_on_it() {
+        let mut picker = with_docker();
+        space_on(&mut picker, "base image layer base");
+        assert_eq!(ticked_ids(&picker), ["deps", "copy", "base"]);
+        assert_eq!(
+            picker.message(),
+            Some("Also ticked 2 steps built on it: Docker deletes them together.")
+        );
+        // The last step can go alone.
+        let mut picker = with_docker();
+        space_on(&mut picker, "[4/5] COPY . /app");
+        assert_eq!(ticked_ids(&picker), ["copy"]);
+        assert_eq!(picker.message(), None);
+    }
+
+    #[test]
+    fn unticking_a_build_step_unticks_the_steps_it_builds_on() {
+        let mut picker = with_docker();
+        space_on(&mut picker, "base image layer base");
+        space_on(&mut picker, "RUN npm ci");
+        assert_eq!(ticked_ids(&picker), ["copy"]);
+        assert_eq!(
+            picker.message(),
+            Some("Also unticked 1 step it builds on: Docker keeps those too.")
+        );
+    }
+
+    #[test]
+    fn the_docker_header_ticks_and_unticks_every_item() {
+        let mut picker = with_docker();
+        picker.cursor = picker
+            .visible()
+            .iter()
+            .position(|e| *e == Entry::Header(Group::DockerPrune))
+            .unwrap();
+        picker.handle(Key::Space);
+        assert_eq!(picker.ticked_docker_items().len(), 4);
+        picker.handle(Key::Space);
+        assert_eq!(picker.ticked_docker_items(), []);
+    }
+
+    #[test]
+    fn a_step_ticked_under_a_filter_still_ticks_the_hidden_steps_built_on_it() {
+        let mut picker = with_docker();
+        picker.handle(Key::Char('/'));
+        for c in "npm".chars() {
+            picker.handle(Key::Char(c));
+        }
+        picker.handle(Key::Enter);
+        space_on(&mut picker, "RUN npm ci");
+        assert_eq!(ticked_ids(&picker), ["deps", "copy"]);
+        assert!(picker.message().unwrap().contains("Also ticked 1 step"));
+    }
+
+    #[test]
+    fn a_docker_group_with_no_rows_still_has_a_header_that_says_why() {
+        for (docker, note) in [
+            (Ok(Vec::new()), DOCKER_EMPTY_NOTE),
+            (Err(NoDockerList::NotRunning), "Docker isn't running"),
+        ] {
+            let mut picker = mixed().with_docker(docker);
+            assert_eq!(picker.docker_note(), Some(note));
+            let header = Entry::Header(Group::DockerPrune);
+            assert_eq!(picker.visible().last(), Some(&header));
+            // Space on it ticks nothing.
+            let before = picker.ticked();
+            picker.cursor = picker.visible().len() - 1;
+            assert_eq!(picker.handle(Key::Space), Action::Continue);
+            assert_eq!(picker.ticked(), before);
+            assert_eq!(picker.ticked_docker_items(), []);
+            // A filter hides it, like any group with no match.
+            picker.handle(Key::Char('/'));
+            picker.handle(Key::Char('o'));
+            assert!(!picker.visible().contains(&header));
+        }
+        let picker = mixed().with_docker(Ok(crate::docker::sample_items()));
+        assert_eq!(picker.docker_note(), None);
+        assert_eq!(picker.group_stats(Group::DockerPrune).count, 4);
+    }
+
+    #[test]
+    fn enter_confirms_with_only_a_docker_item_ticked() {
+        let mut picker = with_docker();
+        picker.handle(Key::Char('n'));
+        assert_eq!(picker.handle(Key::Enter), Action::Continue);
+        space_on(&mut picker, "RUN npm ci");
+        assert_eq!(picker.handle(Key::Enter), Action::Confirm);
     }
 }

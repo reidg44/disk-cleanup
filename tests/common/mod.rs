@@ -6,6 +6,7 @@ use std::process::{Command, Output};
 use std::time::{Duration, SystemTime};
 
 /// Creates `path` (and its parents) as a file holding `len` bytes.
+#[allow(dead_code)] // Not every test binary writes files.
 pub fn write_file(path: &Path, len: usize) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, vec![b'x'; len]).unwrap();
@@ -40,7 +41,9 @@ pub fn run_denying(home: &Path, denied: &[&Path], args: &[&str]) -> Output {
 
 /// Runs `cmd` with `HOME` at `home` and `env`, after clearing the variables
 /// that would reach real config, Trash, history, or tool caches. `tests/fakes`
-/// goes first on `PATH`, so its fake `tmutil` answers instead of the real one.
+/// goes first on `PATH`, so its fake `tmutil` and `docker` answer instead of
+/// the real ones (the fake Docker's daemon is down unless `FAKE_DOCKER_DF`
+/// is set).
 fn run_command(mut cmd: Command, home: &Path, env: &[(&str, &Path)]) -> Output {
     let fakes = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fakes");
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -50,6 +53,9 @@ fn run_command(mut cmd: Command, home: &Path, env: &[(&str, &Path)]) -> Output {
         .env("PATH", path)
         .env_remove("FAKE_TMUTIL_SNAPSHOTS")
         .env_remove("FAKE_TMUTIL_LOG")
+        .env_remove("FAKE_DOCKER_DF")
+        .env_remove("FAKE_DOCKER_LOG")
+        .env_remove("FAKE_DOCKER_PRUNE_FAILS")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
         .env_remove("XDG_STATE_HOME");

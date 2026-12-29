@@ -25,8 +25,9 @@ is risky.
 
 `disk-cleanup` is built to be safe to run:
 
-- **Nothing is deleted.** It only moves things to the Trash. Change your
-  mind and `disk-cleanup restore` moves them back.
+- **Nothing of yours is deleted.** It moves things to the Trash. Change your
+  mind and `disk-cleanup restore` moves them back. The one exception,
+  Docker prune, is never ticked for you and says it can't be undone.
 - **Nothing moves without your yes.** `scan` only reads. `clean` opens a
   picker and trashes only after you confirm. Scripts must pass `--trash`.
 - **It won't pull the rug out from a running tool.** A cache whose owner is
@@ -56,6 +57,8 @@ is risky.
 - **Tracks growth**: each `scan` says what grew since the last one.
 - **Reports space it can't trash** on macOS (Docker's disk image, APFS local
   snapshots) and says how to reclaim it.
+- **Prunes Docker** from the picker when Docker is running: pick which
+  build cache and dangling images to delete, never containers or volumes.
 - **JSON output** (`scan --json`) for scripts.
 
 ## Install
@@ -185,6 +188,7 @@ disk-cleanup scan --json           # {"candidates": [...], "skipped": [denied fo
 disk-cleanup clean                 # pick what to trash (in a terminal)
 disk-cleanup clean --no-picker     # dry run: what --trash would move
 disk-cleanup clean --trash         # skip the picker, trash what would be pre-ticked
+disk-cleanup clean --yes           # skip the picker, prune Docker's build cache and dangling images
 disk-cleanup restore               # pick what to put back (in a terminal); piped: the last clean's
 disk-cleanup restore --all         # put back everything still in the Trash
 disk-cleanup restore PATH...       # put back these original paths
@@ -222,6 +226,38 @@ In the confirm dialog ("Trash N candidates, <size>?") only `y` trashes; `n`,
 Esc or Enter go back with your ticks kept, and `q` or Ctrl-C quit. The picker
 needs a window of at least 60x10. Without a terminal (piped or scripted),
 `clean` is a dry run unless you pass `--trash`.
+
+### Docker prune
+
+When Docker is running, the picker's last group is **Docker prune**. It
+lists what `docker builder prune -af && docker image prune -f` would delete,
+and other builders' cache, one row each, so you can pick:
+
+- **Build cache**, one row per build step, named after it (`RUN npm ci`).
+- **Dangling images**: ones with no tag that no container uses.
+- **A separate builder's build cache.** A builder made with `docker buildx
+  create` runs in its own container and keeps its own cache, which `docker
+  builder prune` doesn't reach. When it is running, its entries are listed
+  too, and the Details box names the builder.
+
+Docker keeps a step while a later step built on it is there. So ticking a
+step also ticks the steps built on it, and unticking one unticks the steps
+it builds on. A step that shows 0 B is shared with an image you still have:
+deleting it frees nothing until that image is gone too.
+
+A prune deletes for good: it is the one thing `disk-cleanup` doesn't move to
+the Trash (ADR 0004). So these rows are never pre-ticked, `a` skips them
+(Space on the group's header ticks them all), and the confirm dialog says
+`restore` can't undo it. Containers, networks, tagged images, and volumes
+are never listed or deleted. Volumes can hold databases stored nowhere else:
+prune them yourself with `docker volume prune` once you've checked what's in
+them.
+
+Without a terminal, `clean` lists the items, and `clean --yes` deletes them
+all, except a separate builder's cache: only the picker deletes that. `--trash` alone never prunes. When Docker has nothing to prune or isn't
+running, the group's header says so. Docker Desktop's disk image can take
+a while to shrink on disk after a prune. Each prune goes in the history
+(`docker_prune`, `freed`, `time`).
 
 ## How it works
 
@@ -287,8 +323,8 @@ whose owner (`cargo`, `brew`, `uv`, `pip`, `bun`, `npm`, `go`, `pnpm`,
 `yarn`, Xcode or `xcodebuild`…) is running, or that another process has a
 file open in, is **in use**: `scan` marks it `(in use)` (`"in_use": true`
 in JSON), the picker greys it out, and nothing trashes it, `--trash`
-included. The tool never runs a tool's own clean command; it moves the
-cache folder to the Trash.
+included. The tool never runs a tool's own clean command (Docker prune is
+the one exception); it moves the cache folder to the Trash.
 
 App caches are each app's folder in `~/Library/Caches` (macOS) or
 `~/.cache` (Linux, `$XDG_CACHE_HOME` if set), minus the tool caches above.
@@ -330,8 +366,8 @@ rescan feeds the picker. Piped, or with `--json`, it never asks; the folders
 go in the output (`skipped` in JSON).
 
 `scan` also ends its results with space it can't trash, because another
-program manages it: Docker Desktop's disk image (reclaim it through Docker,
-with `docker system prune` or Docker Desktop's Settings) and APFS local
+program manages it: Docker Desktop's disk image (reclaim it through Docker:
+tick Docker prune in `clean`'s picker, or use Docker Desktop's Settings) and APFS local
 snapshots (macOS deletes them on its own when space runs low, or `tmutil`
 deletes them sooner). These are never candidates, and `scan` only reads
 them. JSON lists them under `untrashable`, each with a `kind`:

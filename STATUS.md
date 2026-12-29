@@ -19,8 +19,8 @@ still stored as a secret. GitHub's workload federation for apps (Dec 2026
 preview) would remove the key, but only for organization-owned apps, and
 `reidg44` is a personal account.
 
-No ready tickets are left: v1 through #44 (mouse support in the picker)
-is done, and `gh issue list --state closed` has the rest. Next:
+No ready tickets are left: v1 through #55 (Docker prune in `clean`'s
+picker) is done, and `gh issue list --state closed` has the rest. Next:
 `/reidg44-skills:generate-ideas` or `/reidg44-skills:new-ticket` for the
 next piece of work, then `/reidg44-skills:next-ticket`.
 
@@ -139,6 +139,21 @@ next piece of work, then `/reidg44-skills:next-ticket`.
 - `no_source_file_deletes_permanently` bans the word `unlink` anywhere in
   `src/`, comments and test names included.
 
+- Docker prune (#55, ADR 0004): `src/docker.rs` lists Docker items (build
+  cache entries, dangling images) from one `docker system df -v`, and
+  deletes the picked ones by ID: `docker builder prune --all --force
+  --filter id~=^(…)$`, then `docker image rm`. It lists them again right
+  before (drops any now in use) and after (freed = before - after; buildx's
+  own total overcounts entries an image shares). Each item is a `Row` in
+  `Group::DockerPrune` with `Row::docker` set and a stand-in `Candidate`
+  that `Picker::ticked`, the treemap, and `x` skip. Pruning a cache entry
+  that others build on silently frees 0 B, so `Picker::set_tick` keeps
+  linked ticks together. `tui::run` returns a `Choice` (candidates plus
+  `docker_items`). History lines `{"docker_prune":true,...}` don't parse as
+  `HistoryEntry`, so `restore` skips them. Separate builders (running
+  `buildx_buildkit_*` containers) are read and pruned with `docker exec …
+  buildctl`; `--yes` leaves them out (`yes_items`). Tests use `tests/fakes/docker`
+  (daemon down unless `FAKE_DOCKER_DF` is set).
 - Untrashable space (#33): `src/untrashable.rs`, read only by `scan`
   (`untrashable` in `src/main.rs`, macOS only) and rendered by
   `report::render_untrashable` after the total. Docker's image is looked
