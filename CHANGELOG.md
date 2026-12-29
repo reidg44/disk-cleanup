@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/reidg44/disk-cleanup/compare/v0.1.3...v0.1.4) - 2026-12-29
+
+### Other
+
+- Merge pull request #56 from reidg44/docker-prune
+- List separate Docker builders' build cache in the picker
+- Say in the picker when Docker has nothing to prune
+- Pick which Docker build cache and dangling images to delete
+- Prune only Docker's build cache and dangling images
+- Prune Docker from clean's picker, never volumes
+- Look up the latest release in the README's binary install steps
+
 ## [0.1.3](https://github.com/reidg44/disk-cleanup/compare/v0.1.2...v0.1.3) - 2026-12-21
 
 ### Other
